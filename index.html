@@ -107,6 +107,8 @@
   .para[data-sp="1"] .who { color: var(--sp1); } .para[data-sp="2"] .who { color: var(--sp2); }
   .para[data-sp="3"] .who { color: var(--sp3); } .para[data-sp="4"] .who { color: var(--sp4); }
   .para[data-sp="5"] .who { color: var(--sp5); } .para[data-sp="6"] .who { color: var(--sp6); }
+  body.twov .para[data-key]:not([data-key=""]) .who { cursor: pointer; padding: 3px 0; }
+  .hint { color: var(--muted); font-size: 12.5px; margin: -10px 4px 0; }
   .draft { color: var(--muted); }
   #enPane .para { font-size: var(--en-size); line-height: 1.32; letter-spacing: -.005em; }
   #enPane .para.old { opacity: .55; }
@@ -282,7 +284,8 @@
     <h3>Voice</h3>
     <div class="rows">
       <label class="row switch"><span>Read aloud</span><input type="checkbox" id="speakOn" checked></label>
-      <label class="row"><span>Voice</span><select id="voiceSel"></select></label>
+      <label class="row"><span id="voiceLabel">Voice</span><select id="voiceSel"></select></label>
+      <label class="row"><span>Women's voice</span><select id="femSel"></select></label>
       <label class="row"><span>Speed</span>
         <select id="rateSel">
           <option value="0.9">Slow</option>
@@ -301,6 +304,8 @@
       </label>
     </div>
   </section>
+
+  <p class="hint" id="femHint">Men and women are told apart by how deep their voice is. If it gets someone wrong, tap their speaker name on the screen to switch their voice.</p>
 
   <section class="group">
     <h3>Listening</h3>
@@ -422,6 +427,61 @@ const panes = {
   src: { paras: [], draft: "", scroll: $("srcScroll"), empty: $("srcEmpty"), jump: $("srcJump"), nodes: [], draftNode: null, stick: true, breakNext: false },
 };
 
+/* ---------------- men's and women's voices ----------------
+   Soniox numbers the speakers but does not say who is a man or a woman, so the page measures how deep
+   each speaker's voice is. Speaker numbers start again on every new connection, hence the epoch in the key. */
+let epoch = 0, lastSpeaker = "";
+let pitchLog = [];                 // {t: ms into this connection's audio, f0: pitch in Hz}
+const genders = new Map();         // "epoch:speaker" -> {f0s, g: "m" | "f" | "", manual}
+const speakerKey = (speaker) => (speaker ? epoch + ":" + speaker : "");
+function twoVoices() { return !!$("femSel").value && $("voiceSel").value.startsWith("soniox:"); }
+/* the pitch of 100 ms of sound, or 0 when nobody is clearly speaking */
+function pitchOf(x) {
+  const N = Math.min(x.length, 1200), off = (x.length - N) >> 1, lo = 53, hi = 228, W = N - hi;
+  if (W < 300) return 0;
+  const b = new Float32Array(N);
+  let mean = 0, e = 0;
+  for (let i = 0; i < N; i++) mean += x[off + i];
+  mean /= N;
+  for (let i = 0; i < N; i++) { b[i] = x[off + i] - mean; e += b[i] * b[i]; }
+  if (Math.sqrt(e / N) < 250) return 0;
+  const r = new Float32Array(hi + 2);
+  let e0 = 0, best = 0;
+  for (let i = 0; i < W; i++) e0 += b[i] * b[i];
+  for (let lag = lo; lag <= hi; lag++) {
+    let s = 0, e1 = 0;
+    for (let i = 0; i < W; i++) { const v = b[i + lag]; s += b[i] * v; e1 += v * v; }
+    r[lag] = s / Math.sqrt(e0 * e1 + 1e-9);
+    if (r[lag] > best) best = r[lag];
+  }
+  if (best < 0.6) return 0;
+  for (let lag = lo; lag <= hi; lag++)          // the first strong peak, so a low echo of the pitch is not picked
+    if (r[lag] >= best * 0.92 && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1]) return TARGET_RATE / lag;
+  return 0;
+}
+function notePitch(key, f0s) {
+  let s = genders.get(key);
+  if (!s) { s = { f0s: [], g: "", manual: false }; genders.set(key, s); }
+  if (s.f0s.length < 300) s.f0s.push(...f0s);
+  if (s.manual || s.f0s.length < 6) return;
+  const sorted = [...s.f0s].sort((a, b) => a - b);
+  const g = sorted[sorted.length >> 1] < 165 ? "m" : "f";
+  if (g !== s.g) { s.g = g; relabel(); }
+}
+function flipGender(key) {
+  let s = genders.get(key);
+  if (!s) { s = { f0s: [], g: "", manual: false }; genders.set(key, s); }
+  s.g = s.g === "f" ? "m" : "f"; s.manual = true;
+  relabel();
+}
+function voiceFor(key) {
+  const s = key && genders.get(key);
+  return twoVoices() && s && s.g === "f" ? $("femSel").value : $("voiceSel").value.slice(7);
+}
+function relabel() {
+  for (const which of ["en", "src"]) panes[which].nodes.forEach((n, i) => { n.who.textContent = speakerLabel(panes[which].paras[i]); });
+}
+
 /* ---------------- small UI helpers ---------------- */
 function setStatus(text, kind) {
   $("statusText").textContent = text;
@@ -437,7 +497,8 @@ function clock(d) { return d.toTimeString().slice(0, 5); }
 
 /* ---------------- transcript panes ---------------- */
 function speakerLabel(p) {
-  return clock(p.time) + (p.speaker ? "  ·  Speaker " + p.speaker : "");
+  const s = p.key && twoVoices() && genders.get(p.key);
+  return clock(p.time) + (p.speaker ? "  ·  Speaker " + p.speaker : "") + (s && s.g ? (s.g === "f" ? "  ·  female voice" : "  ·  male voice") : "");
 }
 function addFinal(which, text, speaker) {
   if (!text) return;
@@ -446,12 +507,12 @@ function addFinal(which, text, speaker) {
   const speakerChanged = last && speaker && last.speaker && speaker !== last.speaker;
   const tooLong = last && last.text.length > 320 && /[.!?…]["')\]]*\s*$/.test(last.text);
   if (!last || speakerChanged || pane.breakNext || tooLong) {
-    last = { time: new Date(), speaker: speaker || "", text: "" };
+    last = { time: new Date(), speaker: speaker || "", key: speakerKey(speaker), text: "" };
     pane.paras.push(last);
     pane.breakNext = false;
     text = text.replace(/^\s+/, "");
   }
-  if (!last.speaker && speaker) last.speaker = speaker;
+  if (!last.speaker && speaker) { last.speaker = speaker; last.key = speakerKey(speaker); }
   last.text += text;
   dirty = true;
 }
@@ -473,6 +534,7 @@ function render(which) {
     pane.nodes[i].who.textContent = speakerLabel(pane.paras[i]);
     const sp = parseInt(pane.paras[i].speaker, 10);                  // each speaker gets their own colour
     pane.nodes[i].p.dataset.sp = sp > 0 ? String((sp - 1) % 6 + 1) : "";
+    pane.nodes[i].p.dataset.key = pane.paras[i].key || "";
     pane.nodes[i].body.textContent = pane.paras[i].text;
   }
   if (which === "en") pane.nodes.forEach((node, i) => node.p.classList.toggle("old", i < n - 3));
@@ -491,6 +553,11 @@ for (const which of ["en", "src"]) {
     const box = pane.scroll;
     pane.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     pane.jump.hidden = pane.stick;
+  });
+  pane.scroll.addEventListener("click", (e) => {       // tapping a speaker's name switches their voice
+    const who = e.target.closest && e.target.closest(".who");
+    const key = who && who.parentNode.dataset.key;
+    if (key && twoVoices()) flipGender(key);
   });
   pane.jump.addEventListener("click", () => { pane.stick = true; pane.jump.hidden = true; pane.scroll.scrollTop = pane.scroll.scrollHeight; });
 }
@@ -517,16 +584,25 @@ function handleTokens(tokens) {
       continue;
     }
     const translated = t.translation_status === "translation";
+    if (!translated && t.is_final && t.speaker) {
+      lastSpeaker = t.speaker;
+      if (typeof t.start_ms === "number" && typeof t.end_ms === "number") {     // match the words to the pitch heard at that moment
+        const f0s = [];
+        for (const s of pitchLog) if (s.t + 100 > t.start_ms && s.t < t.end_ms) f0s.push(s.f0);
+        if (f0s.length) notePitch(speakerKey(t.speaker), f0s);
+      }
+    }
+    const speaker = t.speaker || (translated ? lastSpeaker : "");
     const twoWay = $("modeSel").value === "two_way";
     // Left pane = translations (plus English that was spoken, in one-way mode). Right pane = the words as spoken.
     const targets = [];
     if (translated) targets.push("en"); else targets.push("src");
     if (!translated && !twoWay && t.translation_status === "none" && t.language === "en") targets.push("en");
     for (const which of targets) {
-      if (t.is_final) addFinal(which, t.text, t.speaker);
+      if (t.is_final) addFinal(which, t.text, speaker);
       else draft[which] += t.text;
     }
-    if (translated && t.is_final && (t.language || "en") === "en") speech.feed(t.text);
+    if (translated && t.is_final && (t.language || "en") === "en") speech.feed(t.text, speakerKey(speaker));
   }
   panes.en.draft = draft.en; panes.src.draft = draft.src;
   render("en"); render("src");
@@ -534,27 +610,30 @@ function handleTokens(tokens) {
 
 /* ---------------- reading the English aloud ---------------- */
 const speech = {
-  buffer: "", idle: null, pending: 0,
-  feed(text) {
+  buffer: "", idle: null, pending: 0, who: "",
+  feed(text, who = "") {
+    // a new speaker: finish what the last one was saying in their own voice first
+    if (who !== this.who && this.buffer.trim()) { this.say(this.buffer, this.who); this.buffer = ""; }
+    this.who = who;
     this.buffer += text;
     clearTimeout(this.idle);
     // speak each complete sentence as soon as it is finished
     const re = /^[\s\S]*?[.!?…]+["')\]]*(?=\s|$)/;
     let m;
     while ((m = this.buffer.match(re))) {
-      this.say(m[0]);
+      this.say(m[0], who);
       this.buffer = this.buffer.slice(m[0].length);
     }
     // anything left over is spoken after a short silence
-    this.idle = setTimeout(() => { this.say(this.buffer); this.buffer = ""; }, 2200);
+    this.idle = setTimeout(() => { this.say(this.buffer, this.who); this.buffer = ""; }, 2200);
   },
-  say(text) {
+  say(text, who = "") {
     text = text.trim();
     if (!text || !$("speakOn").checked) return;
     const choice = $("voiceSel").value;
     if (choice.startsWith("soniox:")) {          // natural voice, made by Soniox
       this.pending++; this.show();
-      tts.enqueue(text, choice.slice(7));
+      tts.enqueue(text, voiceFor(who));
     } else this.device(text);
   },
   /* the voices built into this phone or computer */
@@ -749,18 +828,35 @@ function loadVoices() {
   }
   // keep an earlier choice if it still exists, otherwise start on the first natural voice
   sel.value = [...sel.options].some((o) => o.value === wanted) ? wanted : "soniox:" + SONIOX_VOICES[0][0];
+  // the voice used for women: off, or any natural voice (the female ones first)
+  const fem = $("femSel"), femWanted = prefs.get("fem", "Isla");
+  fem.textContent = "";
+  const off = document.createElement("option"); off.value = ""; off.textContent = "Same as men"; fem.append(off);
+  for (const [name, kind] of [...SONIOX_VOICES].sort((a, b) => /female/.test(b[1]) - /female/.test(a[1]))) {
+    const o = document.createElement("option"); o.value = name; o.textContent = name + " (" + kind + ")"; fem.append(o);
+  }
+  fem.value = [...fem.options].some((o) => o.value === femWanted) ? femWanted : "";
+  applyVoices();
+}
+function applyVoices() {
+  const natural = $("voiceSel").value.startsWith("soniox:");
+  $("femSel").disabled = !natural;
+  $("voiceLabel").textContent = twoVoices() ? "Men's voice" : "Voice";
+  $("femHint").hidden = !twoVoices();
+  document.body.classList.toggle("twov", twoVoices());
+  relabel();
 }
 loadVoices();
 if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = loadVoices;
 $("skipBtn").addEventListener("click", () => speech.reset());
 $("speakOn").addEventListener("change", () => { prefs.set("speak", $("speakOn").checked ? "1" : "0"); if (!$("speakOn").checked) speech.reset(); });
 /* choosing a voice or speed plays a short sample, so it can be judged without starting a session */
-function sample() {
+function sample(natural) {
   const line = "Good afternoon everyone. This is how the translation will sound.";
   tts.unlock(); tts.cancel(); tts.warned = false;
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   speech.pending = 0;
-  if ($("voiceSel").value.startsWith("soniox:")) { speech.pending++; tts.enqueue(line, $("voiceSel").value.slice(7)); return; }
+  if ($("voiceSel").value.startsWith("soniox:")) { speech.pending++; tts.enqueue(line, natural || $("voiceSel").value.slice(7)); return; }
   if (!("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(line);
   const voice = voices.find((v) => v.voiceURI === $("voiceSel").value);
@@ -768,7 +864,8 @@ function sample() {
   u.rate = parseFloat($("rateSel").value);
   speechSynthesis.speak(u);
 }
-$("voiceSel").addEventListener("change", () => { prefs.set("voice", $("voiceSel").value); sample(); });
+$("voiceSel").addEventListener("change", () => { prefs.set("voice", $("voiceSel").value); applyVoices(); sample(); });
+$("femSel").addEventListener("change", () => { prefs.set("fem", $("femSel").value); applyVoices(); if ($("femSel").value) sample($("femSel").value); });
 $("rateSel").addEventListener("change", () => { prefs.set("rate", $("rateSel").value); sample(); });
 $("volSel").addEventListener("change", () => { prefs.set("vol", $("volSel").value); tts.setVolume(); sample(); });
 
@@ -816,7 +913,12 @@ async function startMic() {
   const source = audioCtx.createMediaStreamSource(micStream);
   const onChunk = (pcm, peak) => {
     $("level").style.width = Math.min(100, Math.round(Math.sqrt(peak) * 100)) + "%";
-    if (ws && ws.readyState === WebSocket.OPEN && ws.started) ws.send(pcm);
+    if (ws && ws.readyState === WebSocket.OPEN && ws.started) {
+      const f0 = pitchOf(new Int16Array(pcm));
+      if (f0) { pitchLog.push({ t: ws.sentMs, f0 }); if (pitchLog.length > 900) pitchLog.splice(0, 300); }
+      ws.sentMs += pcm.byteLength / 32;            // 16 kHz, 2 bytes a sample
+      ws.send(pcm);
+    }
   };
   const mute = audioCtx.createGain(); mute.gain.value = 0;   // keep the graph running without playing the mic back
   try {
@@ -907,7 +1009,8 @@ async function connect() {
         ? { type: "two_way", language_a: "hr", language_b: "en" }
         : { type: "one_way", target_language: "en" },
     }));
-    socket.started = true;
+    socket.started = true; socket.sentMs = 0;
+    epoch++; pitchLog = []; lastSpeaker = "";      // speaker numbers start again on a new connection
     retries = 0;
     setStatus("Listening", "live");
     notice("");
