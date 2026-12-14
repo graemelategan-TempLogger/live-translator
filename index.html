@@ -465,7 +465,12 @@ const speech = {
 let voices = [];
 function loadVoices() {
   if (!("speechSynthesis" in window)) { $("voiceSel").disabled = true; return; }
-  voices = speechSynthesis.getVoices().filter((v) => /^en[-_]/i.test(v.lang) || v.lang === "en");
+  // leave out the joke voices and the old robotic set, then list the natural-sounding ones first
+  const NOVELTY = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Hysterical|Jester|Junior|Kathy|Organ|Pipe Organ|Princess|Ralph|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley)\b/i;
+  const quality = (v) => /premium|siri|natural|neural/i.test(v.name) ? 3 : /enhanced|google/i.test(v.name) ? 2 : 1;
+  voices = speechSynthesis.getVoices()
+    .filter((v) => (/^en[-_]/i.test(v.lang) || v.lang === "en") && !NOVELTY.test(v.name))
+    .sort((a, b) => quality(b) - quality(a) || (/GB/i.test(b.lang) - /GB/i.test(a.lang)) || a.name.localeCompare(b.name));
   const sel = $("voiceSel");
   const wanted = prefs.get("voice", "");
   sel.textContent = "";
@@ -474,17 +479,24 @@ function loadVoices() {
     o.value = v.voiceURI; o.textContent = v.name + " (" + v.lang + ")";
     sel.append(o);
   }
-  const pick = voices.find((v) => v.voiceURI === wanted)
-    || voices.find((v) => v.lang === navigator.language && v.localService)
-    || voices.find((v) => /en[-_]GB/i.test(v.lang))
-    || voices[0];
+  const pick = voices.find((v) => v.voiceURI === wanted) || voices[0];   // the list is already best-first
   if (pick) sel.value = pick.voiceURI;
 }
 if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 $("skipBtn").addEventListener("click", () => speech.reset());
 $("speakOn").addEventListener("change", () => { prefs.set("speak", $("speakOn").checked ? "1" : "0"); if (!$("speakOn").checked) speech.reset(); });
-$("voiceSel").addEventListener("change", () => prefs.set("voice", $("voiceSel").value));
-$("rateSel").addEventListener("change", () => prefs.set("rate", $("rateSel").value));
+/* choosing a voice or speed plays a short sample, so it can be judged without starting a session */
+function sample() {
+  if (!("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance("Good afternoon everyone. This is how the translation will sound.");
+  const voice = voices.find((v) => v.voiceURI === $("voiceSel").value);
+  if (voice) { u.voice = voice; u.lang = voice.lang; }
+  u.rate = parseFloat($("rateSel").value);
+  speechSynthesis.speak(u);
+}
+$("voiceSel").addEventListener("change", () => { prefs.set("voice", $("voiceSel").value); sample(); });
+$("rateSel").addEventListener("change", () => { prefs.set("rate", $("rateSel").value); sample(); });
 
 /* ---------------- microphone -> 16 kHz PCM ---------------- */
 const WORKLET = `
