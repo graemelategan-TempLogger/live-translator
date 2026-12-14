@@ -214,6 +214,14 @@
       <option value="1.45">Very fast</option>
     </select>
   </label>
+  <label>Volume
+    <select id="volSel">
+      <option value="1.5">Normal</option>
+      <option value="3" selected>Loud</option>
+      <option value="5">Very loud</option>
+      <option value="8">Maximum</option>
+    </select>
+  </label>
   <label>Microphone <select id="micSel"><option value="">Default</option></select></label>
   <label>Translate
     <select id="modeSel">
@@ -490,10 +498,19 @@ const tts = {
   /* phones only allow sound that was switched on by a tap, so this is called from taps */
   unlock() {
     try {
-      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (!this.ctx) {
+        this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        // boost the voice, then a limiter so the louder settings do not crackle
+        this.gain = this.ctx.createGain();
+        const lim = this.ctx.createDynamicsCompressor();
+        lim.threshold.value = -4; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+        this.gain.connect(lim); lim.connect(this.ctx.destination);
+        this.setVolume();
+      }
       if (this.ctx.state === "suspended") this.ctx.resume();
     } catch {}
   },
+  setVolume() { if (this.gain) this.gain.gain.value = parseFloat($("volSel").value) || 3; },
   /* seconds of speech already made but not yet heard */
   backlog() { return this.ctx ? Math.max(0, this.nextTime - this.ctx.currentTime) : 0; },
   speed() {
@@ -561,7 +578,7 @@ const tts = {
     const buf = this.ctx.createBuffer(1, n, TTS_RATE), ch = buf.getChannelData(0);
     for (let i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
     const src = this.ctx.createBufferSource();
-    src.buffer = buf; src.connect(this.ctx.destination);
+    src.buffer = buf; src.connect(this.gain || this.ctx.destination);
     const now = this.ctx.currentTime;
     if (this.nextTime < now + 0.06) this.nextTime = now + 0.06;
     src.start(this.nextTime); this.nextTime += buf.duration;
@@ -654,6 +671,7 @@ function sample() {
 }
 $("voiceSel").addEventListener("change", () => { prefs.set("voice", $("voiceSel").value); sample(); });
 $("rateSel").addEventListener("change", () => { prefs.set("rate", $("rateSel").value); sample(); });
+$("volSel").addEventListener("change", () => { prefs.set("vol", $("volSel").value); tts.setVolume(); sample(); });
 
 /* ---------------- microphone -> 16 kHz PCM ---------------- */
 const WORKLET = `
@@ -948,7 +966,7 @@ function applyMode() {
   $("enTitle").textContent = twoWay ? "Translation" : "English";
 }
 $("modeSel").addEventListener("change", () => { prefs.set("mode", $("modeSel").value); applyMode(); });
-for (const [id, key] of [["rateSel", "rate"], ["sizeSel", "size"], ["modeSel", "mode"]]) {
+for (const [id, key] of [["rateSel", "rate"], ["sizeSel", "size"], ["modeSel", "mode"], ["volSel", "vol"]]) {
   const v = prefs.get(key, ""); if (v && [...$(id).options].some((o) => o.value === v)) $(id).value = v;
 }
 $("speakOn").checked = prefs.get("speak", "1") === "1";
