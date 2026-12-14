@@ -274,8 +274,8 @@ const store = {
     } catch { throw new Error(NO_HELPER_MSG); }
     if (!res.ok) throw new Error(data.message || "Could not save the key.");
   },
-  /* the key this one live session connects with */
-  async sessionKey() {
+  /* the key one live connection uses; kind is "stt" (listening) or "tts" (the natural voice) */
+  async sessionKey(kind = "stt") {
     if (!HELPER) {
       const key = prefs.get("key", "");
       if (!key) { const err = new Error("No key saved."); err.noKey = true; throw err; }
@@ -283,7 +283,7 @@ const store = {
     }
     let res, data;
     try {
-      res = await fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      res = await fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
       data = await res.json();
     } catch { throw new Error(NO_HELPER_MSG); }
     if (!res.ok) { const err = new Error(data.message || "Could not start a session."); err.fatal = data.error !== "network"; err.noKey = data.error === "no_key"; throw err; }
@@ -443,7 +443,16 @@ const speech = {
   },
   say(text) {
     text = text.trim();
-    if (!text || !$("speakOn").checked || !("speechSynthesis" in window)) return;
+    if (!text || !$("speakOn").checked) return;
+    const choice = $("voiceSel").value;
+    if (choice.startsWith("soniox:")) {          // natural voice, made by Soniox
+      this.pending++; this.show();
+      tts.enqueue(text, choice.slice(7));
+    } else this.device(text);
+  },
+  /* the voices built into this phone or computer */
+  device(text) {
+    if (!("speechSynthesis" in window)) return;
     const u = new SpeechSynthesisUtterance(text);
     const voice = voices.find((v) => v.voiceURI === $("voiceSel").value);
     if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = "en-GB"; }
@@ -455,41 +464,189 @@ const speech = {
     speechSynthesis.speak(u);
     this.show();
   },
-  show() { $("skipBtn").hidden = this.pending < 3; },
+  show() { $("skipBtn").hidden = this.pending < 3 && tts.backlog() < 6; },
   reset() {
     clearTimeout(this.idle); this.buffer = ""; this.pending = 0;
     if ("speechSynthesis" in window) speechSynthesis.cancel();
+    tts.cancel();
     this.show();
   },
 };
+
+/* ---------------- natural voice from Soniox ----------------
+   Each sentence is sent to Soniox as text and comes back as sound, which is played in order.
+   If Soniox cannot do it, the sentence is read with the device's own voice instead, so nothing is lost. */
+const SONIOX_TTS = "wss://tts-rt.soniox.com/tts-websocket";
+const TTS_RATE = 24000;
+const SONIOX_VOICES = [
+  ["Oliver", "British, male"], ["Arthur", "British, male"], ["Isla", "British, female"], ["Victoria", "British, female"],
+  ["Adrian", "male"], ["Daniel", "male"], ["Noah", "male"], ["Jack", "male"], ["Owen", "male"],
+  ["Emma", "female"], ["Grace", "female"], ["Claire", "female"], ["Maya", "female"], ["Nina", "female"],
+  ["Cooper", "Australian, male"], ["Mason", "Australian, male"], ["Ruby", "Australian, female"], ["Elise", "Australian, female"],
+];
+const tts = {
+  ws: null, opening: null, ctx: null, nextTime: 0, sources: new Set(),
+  queue: [], current: null, seq: 0, warned: false,
+  /* phones only allow sound that was switched on by a tap, so this is called from taps */
+  unlock() {
+    try {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === "suspended") this.ctx.resume();
+    } catch {}
+  },
+  /* seconds of speech already made but not yet heard */
+  backlog() { return this.ctx ? Math.max(0, this.nextTime - this.ctx.currentTime) : 0; },
+  speed() {
+    const base = { "0.9": 0.9, "1.05": 1.0, "1.25": 1.15, "1.45": 1.3 }[$("rateSel").value] || 1.0;
+    const behind = this.backlog() + this.queue.length * 3;           // speak a little faster when falling behind
+    return Math.min(1.3, base + (behind > 8 ? 0.2 : behind > 4 ? 0.1 : 0));
+  },
+  enqueue(text, voice) { this.queue.push({ text, voice, tries: 0 }); this.pump(); },
+  async socket() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return this.ws;
+    if (!this.opening) {
+      this.opening = (async () => {
+        const key = await store.sessionKey("tts");
+        return await new Promise((resolve, reject) => {
+          const s = new WebSocket(SONIOX_TTS, ["soniox-api-key", key]);
+          const timer = setTimeout(() => { try { s.close(); } catch {} reject(new Error("Soniox did not answer in time.")); }, 8000);
+          s.onopen = () => { clearTimeout(timer); this.ws = s; resolve(s); };
+          s.onerror = () => { clearTimeout(timer); reject(new Error("Could not connect to the Soniox voice service.")); };
+          s.onmessage = (e) => this.onMessage(e);
+          s.onclose = () => {
+            if (this.ws !== s) return;
+            this.ws = null;
+            if (this.current) this.finish(this.current, this.current.error || new Error("The voice connection closed."));
+          };
+        });
+      })().finally(() => { this.opening = null; });
+    }
+    return this.opening;
+  },
+  async pump() {
+    if (this.current || !this.queue.length) return;
+    const job = this.current = this.queue.shift();
+    job.id = "s" + (++this.seq); job.carry = -1; job.heard = false; job.error = null;
+    try {
+      this.unlock();
+      const s = await this.socket();
+      if (this.current !== job) return;                              // skipped while connecting
+      s.send(JSON.stringify({ model: "tts-rt-v2", language: "en", voice: job.voice, audio_format: "pcm_s16le", sample_rate: TTS_RATE, speed: this.speed(), stream_id: job.id }));
+      s.send(JSON.stringify({ text: job.text.slice(0, 4500), text_end: true, stream_id: job.id }));
+      job.timer = setTimeout(() => this.finish(job, new Error("Soniox did not answer in time.")), 12000);
+    } catch (err) { this.finish(job, err); }
+  },
+  onMessage(e) {
+    if (typeof e.data !== "string") return;
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    const job = this.current;
+    if (m.error_code) {
+      if (job && (!m.stream_id || m.stream_id === job.id)) job.error = new Error(m.error_message || m.error_type || ("error " + m.error_code));
+      return;                                                        // "terminated" or the socket closing follows
+    }
+    if (!job || m.stream_id !== job.id) return;
+    if (m.audio) this.play(job, m.audio);
+    if (m.terminated) this.finish(job, job.error);
+  },
+  play(job, b64) {
+    const bin = atob(b64);
+    const extra = job.carry >= 0 ? 1 : 0;                            // a sample can be split across two messages
+    let bytes = new Uint8Array(bin.length + extra);
+    if (extra) bytes[0] = job.carry;
+    for (let i = 0; i < bin.length; i++) bytes[i + extra] = bin.charCodeAt(i);
+    job.carry = bytes.length % 2 ? bytes[bytes.length - 1] : -1;
+    const n = bytes.length >> 1;
+    if (!n || !this.ctx) return;
+    const view = new DataView(bytes.buffer);
+    const buf = this.ctx.createBuffer(1, n, TTS_RATE), ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf; src.connect(this.ctx.destination);
+    const now = this.ctx.currentTime;
+    if (this.nextTime < now + 0.06) this.nextTime = now + 0.06;
+    src.start(this.nextTime); this.nextTime += buf.duration;
+    this.sources.add(src); src.onended = () => this.sources.delete(src);
+    job.heard = true;
+    speech.show();
+  },
+  finish(job, err) {
+    if (this.current !== job) return;
+    clearTimeout(job.timer); this.current = null;
+    if (err && !job.heard && job.tries < 1 && !err.noKey && !err.fatal) {   // one more go on a fresh connection
+      job.tries++; this.queue.unshift(job);
+      const old = this.ws; this.ws = null; try { old && old.close(); } catch {}
+    } else {
+      speech.pending = Math.max(0, speech.pending - 1);
+      if (err && !job.heard) {
+        if (!this.warned) { this.warned = true; notice("The Soniox voice is not working (" + err.message + "). Using this device's voice for now.", true); }
+        speech.device(job.text);
+      }
+      speech.show();
+    }
+    this.pump();
+  },
+  cancel() {
+    this.queue = [];
+    const job = this.current;
+    if (job) {
+      clearTimeout(job.timer); this.current = null;
+      try { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ stream_id: job.id, cancel: true })); } catch {}
+    }
+    for (const src of this.sources) { try { src.stop(); } catch {} }
+    this.sources.clear(); this.nextTime = 0;
+  },
+};
+setInterval(() => {
+  speech.show();
+  const s = tts.ws;
+  if (!s || s.readyState !== WebSocket.OPEN) return;
+  if (!running && !tts.current && !tts.queue.length && tts.backlog() === 0) { tts.ws = null; try { s.close(); } catch {} return; }
+}, 1000);
+setInterval(() => { const s = tts.ws; if (s && s.readyState === WebSocket.OPEN && !tts.current) s.send(JSON.stringify({ keep_alive: true })); }, 20000);
 let voices = [];
 function loadVoices() {
-  if (!("speechSynthesis" in window)) { $("voiceSel").disabled = true; return; }
+  const hasDevice = "speechSynthesis" in window;
   // leave out the joke voices and the old robotic set, then list the natural-sounding ones first
   const NOVELTY = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Hysterical|Jester|Junior|Kathy|Organ|Pipe Organ|Princess|Ralph|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley)\b/i;
   const quality = (v) => /premium|siri|natural|neural/i.test(v.name) ? 3 : /enhanced|google/i.test(v.name) ? 2 : 1;
-  voices = speechSynthesis.getVoices()
+  voices = (hasDevice ? speechSynthesis.getVoices() : [])
     .filter((v) => (/^en[-_]/i.test(v.lang) || v.lang === "en") && !NOVELTY.test(v.name))
     .sort((a, b) => quality(b) - quality(a) || (/GB/i.test(b.lang) - /GB/i.test(a.lang)) || a.name.localeCompare(b.name));
   const sel = $("voiceSel");
   const wanted = prefs.get("voice", "");
   sel.textContent = "";
-  for (const v of voices) {
+  const natural = document.createElement("optgroup"); natural.label = "Natural voices (Soniox, paid)";
+  for (const [name, kind] of SONIOX_VOICES) {
     const o = document.createElement("option");
-    o.value = v.voiceURI; o.textContent = v.name + " (" + v.lang + ")";
-    sel.append(o);
+    o.value = "soniox:" + name; o.textContent = name + " (" + kind + ")";
+    natural.append(o);
   }
-  const pick = voices.find((v) => v.voiceURI === wanted) || voices[0];   // the list is already best-first
-  if (pick) sel.value = pick.voiceURI;
+  sel.append(natural);
+  if (voices.length) {
+    const device = document.createElement("optgroup"); device.label = "This device (free)";
+    for (const v of voices) {
+      const o = document.createElement("option");
+      o.value = v.voiceURI; o.textContent = v.name + " (" + v.lang + ")";
+      device.append(o);
+    }
+    sel.append(device);
+  }
+  // keep an earlier choice if it still exists, otherwise start on the first natural voice
+  sel.value = [...sel.options].some((o) => o.value === wanted) ? wanted : "soniox:" + SONIOX_VOICES[0][0];
 }
-if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+loadVoices();
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = loadVoices;
 $("skipBtn").addEventListener("click", () => speech.reset());
 $("speakOn").addEventListener("change", () => { prefs.set("speak", $("speakOn").checked ? "1" : "0"); if (!$("speakOn").checked) speech.reset(); });
 /* choosing a voice or speed plays a short sample, so it can be judged without starting a session */
 function sample() {
+  const line = "Good afternoon everyone. This is how the translation will sound.";
+  tts.unlock(); tts.cancel(); tts.warned = false;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  speech.pending = 0;
+  if ($("voiceSel").value.startsWith("soniox:")) { speech.pending++; tts.enqueue(line, $("voiceSel").value.slice(7)); return; }
   if (!("speechSynthesis" in window)) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance("Good afternoon everyone. This is how the translation will sound.");
+  const u = new SpeechSynthesisUtterance(line);
   const voice = voices.find((v) => v.voiceURI === $("voiceSel").value);
   if (voice) { u.voice = voice; u.lang = voice.lang; }
   u.rate = parseFloat($("rateSel").value);
@@ -694,6 +851,7 @@ async function start() {
   closeSettings();
   // phones only let sound and recording begin from a tap, so open the audio engine right here in the click
   try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+  tts.unlock(); tts.warned = false;
   // a silent utterance from this click lets the browser read aloud later without another click
   if ("speechSynthesis" in window) { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); }
   try {
