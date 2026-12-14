@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Translator">
+<meta name="robots" content="noindex">
+<title>Live Translator</title>
+<style>
+  /* Layout: a fixed control bar on top, two reading panes below (English large, Croatian beside it), settings in a strip at the bottom. */
+  :root {
+    --bg: #f3f5f7;
+    --panel: #ffffff;
+    --ink: #14202b;
+    --muted: #5b6b7a;
+    --line: #d8dfe6;
+    --accent: #17548f;
+    --accent-ink: #ffffff;
+    --live: #c62f3a;
+    --ok: #1f7a4d;
+    --soft: #e8eef4;
+    --en-size: 26px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e151b;
+      --panel: #16202a;
+      --ink: #e8eef3;
+      --muted: #93a4b3;
+      --line: #2a3846;
+      --accent: #6cb0ee;
+      --accent-ink: #08131d;
+      --live: #f0616c;
+      --ok: #55c08c;
+      --soft: #1e2b37;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink); font: 15px/1.45 var(--font);
+    display: flex; flex-direction: column;
+    height: 100dvh;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    -webkit-text-size-adjust: 100%;
+  }
+  [hidden] { display: none !important; }
+  #settingsBtn { display: none; }
+  button, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- top bar ---------- */
+  .bar {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  .bar h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+  .status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; min-width: 0; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .status.live .dot { background: var(--live); animation: pulse 1.4s ease-in-out infinite; }
+  .status.live { color: var(--ink); }
+  .status.warn .dot { background: #d99a1c; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .status.live .dot { animation: none; } }
+  .meter { width: 90px; height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; flex: none; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .08s linear; }
+  .spacer { flex: 1; }
+  .go {
+    border: 0; border-radius: 8px; padding: 9px 22px; font-weight: 650; font-size: 15px;
+    background: var(--accent); color: var(--accent-ink);
+  }
+  .go.on { background: var(--live); color: #fff; }
+  .go:disabled { opacity: .55; cursor: default; }
+  .ghost { border: 1px solid var(--line); background: transparent; border-radius: 8px; padding: 7px 12px; }
+  .ghost:hover { background: var(--soft); }
+
+  /* ---------- message strip ---------- */
+  .notice { padding: 9px 16px; background: var(--soft); border-bottom: 1px solid var(--line); font-size: 14px; }
+  .notice.error { color: var(--live); }
+
+  /* ---------- panes ---------- */
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 12px; padding: 12px 16px; }
+  .pane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; position: relative; }
+  .pane h2 {
+    margin: 0; padding: 8px 14px; font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted); border-bottom: 1px solid var(--line);
+  }
+  .scroll { flex: 1; overflow-y: auto; padding: 14px 16px 28px; }
+  .para { margin: 0 0 .75em; }
+  .para .who { display: block; font-size: 11.5px; color: var(--muted); letter-spacing: .04em; margin-bottom: 1px; font-variant-numeric: tabular-nums; }
+  .draft { color: var(--muted); }
+  #enPane .para { font-size: var(--en-size); line-height: 1.32; }
+  #enPane .para.old { opacity: .62; }
+  #srcPane .para { font-size: 16px; }
+  .empty { color: var(--muted); font-size: 15px; max-width: 46ch; }
+  .jump {
+    position: absolute; right: 14px; bottom: 12px; border: 0; border-radius: 16px; padding: 6px 12px;
+    background: var(--accent); color: var(--accent-ink); font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  }
+
+  /* ---------- settings strip ---------- */
+  .tools {
+    display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+    padding: 10px 16px; background: var(--panel); border-top: 1px solid var(--line); font-size: 13.5px;
+  }
+  .tools label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+  .tools select { border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 4px 6px; max-width: 190px; }
+  .tools input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+  .tools .strong { color: var(--ink); font-weight: 600; }
+  .saved { color: var(--muted); font-size: 12.5px; }
+
+  /* ---------- setup card ---------- */
+  .setup { flex: 1; overflow-y: auto; padding: 28px 16px; }
+  .card { max-width: 620px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px 26px; }
+  .card h2 { margin: 0 0 6px; font-size: 20px; }
+  .card p { color: var(--muted); margin: 0 0 14px; }
+  .card ol { padding-left: 20px; margin: 0 0 18px; display: grid; gap: 8px; }
+  .card a { color: var(--accent); }
+  .keyrow { display: flex; gap: 8px; flex-wrap: wrap; }
+  .keyrow input { flex: 1; min-width: 220px; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 9px 11px; }
+  .small { font-size: 13px; color: var(--muted); margin-top: 12px; }
+
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1.6fr) minmax(0, 1fr); }
+    .meter { width: 34px; }
+    .bar { gap: 8px; padding: 8px 12px; flex-wrap: nowrap; }
+    .bar h1, .bar .spacer { display: none; }
+    .bar .status { flex: 1; }
+    #statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar button { white-space: nowrap; flex: none; }
+    main { padding: 8px; gap: 8px; }
+    .scroll { padding: 10px 12px 24px; }
+    #srcPane .para { font-size: 15px; }
+    /* on a phone the settings fold away behind a button so the text gets the screen */
+    #settingsBtn { display: inline-block; }
+    .tools { display: none; padding: 12px; gap: 12px; max-height: 55dvh; overflow-y: auto; }
+    .tools.open { display: grid; grid-template-columns: 1fr 1fr; }
+    .tools label { flex-direction: column; align-items: flex-start; gap: 3px; }
+    .tools label.strong { flex-direction: row; align-items: center; grid-column: 1 / -1; font-size: 15px; }
+    .tools select { max-width: 100%; width: 100%; padding: 8px 6px; font-size: 16px; }
+    .tools .spacer { display: none; }
+    .tools .saved { grid-column: 1 / -1; }
+    .tools .ghost { padding: 10px 8px; }
+    .go { padding: 10px 16px; }
+    .keyrow input { font-size: 16px; }
+    .card { padding: 18px 16px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <h1>Live Translator</h1>
+  <span class="status" id="status"><span class="dot"></span><span id="statusText">Ready</span></span>
+  <span class="meter" title="Microphone level"><i id="level"></i></span>
+  <span class="spacer"></span>
+  <button class="ghost" id="skipBtn" hidden>Skip to latest</button>
+  <button class="ghost" id="settingsBtn" aria-expanded="false" aria-controls="tools">Settings</button>
+  <button class="go" id="goBtn">Start listening</button>
+</header>
+
+<div class="notice" id="notice" hidden></div>
+
+<!-- First-run: save the Soniox key -->
+<section class="setup" id="setup" hidden>
+  <div class="card">
+    <h2>One-time setup</h2>
+    <p>The translator uses a speech service called Soniox to hear Croatian and turn it into English. It needs a key from your own Soniox account.</p>
+    <ol>
+      <li>Open <a href="https://console.soniox.com/signup" target="_blank" rel="noopener">console.soniox.com/signup</a> and create an account.</li>
+      <li>In the console, open <b>My First Project</b>, then <b>API Keys</b>, and create a key.</li>
+      <li>If it asks about permissions, allow speech-to-text and <b>temporary API keys</b>.</li>
+      <li>Copy the key and paste it below.</li>
+    </ol>
+    <form class="keyrow" id="keyForm">
+      <input type="password" id="keyInput" autocomplete="off" spellcheck="false" placeholder="Paste your Soniox API key" aria-label="Soniox API key">
+      <button class="go" type="submit">Save key</button>
+    </form>
+    <p class="small" id="keyNote">The key is saved in a private file on this Mac, next to the app. It is not stored in the browser and is only ever sent to Soniox.</p>
+    <p class="small"><button class="ghost" id="cancelSetup" hidden>Cancel</button></p>
+  </div>
+</section>
+
+<main id="panes">
+  <section class="pane" id="enPane">
+    <h2 id="enTitle">English</h2>
+    <div class="scroll" id="enScroll">
+      <p class="empty" id="enEmpty">Press <b>Start listening</b>. English appears here a few seconds after each Croatian sentence, and is read into your earbuds if “Read aloud” is on.</p>
+    </div>
+    <button class="jump" id="enJump" hidden>↓ Latest</button>
+  </section>
+  <section class="pane" id="srcPane">
+    <h2 id="srcTitle">As spoken</h2>
+    <div class="scroll" id="srcScroll">
+      <p class="empty" id="srcEmpty">The original words appear here as they are heard.</p>
+    </div>
+    <button class="jump" id="srcJump" hidden>↓ Latest</button>
+  </section>
+</main>
+
+<footer class="tools" id="tools">
+  <label class="strong"><input type="checkbox" id="speakOn" checked> Read aloud</label>
+  <label>Voice <select id="voiceSel"></select></label>
+  <label>Speed
+    <select id="rateSel">
+      <option value="0.9">Slow</option>
+      <option value="1.05" selected>Normal</option>
+      <option value="1.25">Fast</option>
+      <option value="1.45">Very fast</option>
+    </select>
+  </label>
+  <label>Microphone <select id="micSel"><option value="">Default</option></select></label>
+  <label>Translate
+    <select id="modeSel">
+      <option value="one_way" selected>Croatian → English</option>
+      <option value="two_way">Both ways</option>
+    </select>
+  </label>
+  <label>Text
+    <select id="sizeSel">
+      <option value="20">Small</option>
+      <option value="26" selected>Medium</option>
+      <option value="34">Large</option>
+      <option value="44">Very large</option>
+    </select>
+  </label>
+  <span class="spacer"></span>
+  <span class="saved" id="savedNote"></span>
+  <button class="ghost" id="shareBtn" hidden>Share transcript</button>
+  <button class="ghost" id="downloadBtn">Download transcript</button>
+  <button class="ghost" id="clearBtn">Clear</button>
+  <button class="ghost" id="keyBtn">Change key</button>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const SONIOX_WS = "wss://stt-rt.soniox.com/transcribe-websocket";
+const MODEL = "stt-rt-v6";
+const TARGET_RATE = 16000;
+
+/* ---------------- preferences (this browser only) ---------------- */
+const prefs = {
+  get(k, d) { try { const v = localStorage.getItem("lt." + k); return v === null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("lt." + k, v); } catch {} },
+};
+
+/* ---------------- where the key and transcripts live ----------------
+   On the Mac (localhost) a small helper keeps the key in a file and saves transcripts to disk.
+   Anywhere else (the phone) there is no helper: the key and the latest transcript stay in this browser. */
+const HELPER = ["localhost", "127.0.0.1"].includes(location.hostname);
+const NO_HELPER_MSG = "The translator helper is not answering. Start it again with “Start Translator”.";
+const store = {
+  async hasKey() {
+    if (!HELPER) return !!prefs.get("key", "");
+    return !!(await (await fetch("/api/status")).json()).hasKey;
+  },
+  async saveKey(key) {
+    if (!HELPER) {
+      if (/\s/.test(key) || key.length > 500) throw new Error("That does not look like an API key.");
+      prefs.set("key", key);
+      if (prefs.get("key", "") !== key) throw new Error("This browser would not save the key. Turn off private browsing and try again.");
+      return;
+    }
+    let res, data;
+    try {
+      res = await fetch("/api/key", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }) });
+      data = await res.json();
+    } catch { throw new Error(NO_HELPER_MSG); }
+    if (!res.ok) throw new Error(data.message || "Could not save the key.");
+  },
+  /* the key this one live session connects with */
+  async sessionKey() {
+    if (!HELPER) {
+      const key = prefs.get("key", "");
+      if (!key) { const err = new Error("No key saved."); err.noKey = true; throw err; }
+      return key;
+    }
+    let res, data;
+    try {
+      res = await fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      data = await res.json();
+    } catch { throw new Error(NO_HELPER_MSG); }
+    if (!res.ok) { const err = new Error(data.message || "Could not start a session."); err.fatal = data.error !== "network"; err.noKey = data.error === "no_key"; throw err; }
+    return data.api_key;
+  },
+  /* returns a short note for the screen, or throws */
+  async saveTranscript(id, text) {
+    if (!HELPER) {
+      localStorage.setItem("lt.transcript", text);
+      return "Kept on this device at " + clock(new Date());
+    }
+    const res = await fetch("/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, text }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error("not saved");
+    return "Saved to " + data.saved + " at " + clock(new Date());
+  },
+};
+
+/* ---------------- state ---------------- */
+let running = false;      // the user wants it listening
+let ws = null;
+let audioCtx = null, micStream = null, workletNode = null;
+let pingTimer = null, saveTimer = null, wakeLock = null;
+let retries = 0;
+let sessionId = "";
+let dirty = false;
+
+/* Each pane is a list of paragraphs: {time, speaker, text}. `draft` is text the service may still change. */
+const panes = {
+  en:  { paras: [], draft: "", scroll: $("enScroll"),  empty: $("enEmpty"),  jump: $("enJump"),  nodes: [], draftNode: null, stick: true, breakNext: false },
+  src: { paras: [], draft: "", scroll: $("srcScroll"), empty: $("srcEmpty"), jump: $("srcJump"), nodes: [], draftNode: null, stick: true, breakNext: false },
+};
+
+/* ---------------- small UI helpers ---------------- */
+function setStatus(text, kind) {
+  $("statusText").textContent = text;
+  $("status").className = "status" + (kind ? " " + kind : "");
+}
+function notice(text, isError) {
+  const n = $("notice");
+  n.hidden = !text;
+  n.textContent = text || "";
+  n.className = "notice" + (isError ? " error" : "");
+}
+function clock(d) { return d.toTimeString().slice(0, 5); }
+
+/* ---------------- transcript panes ---------------- */
+function speakerLabel(p) {
+  return clock(p.time) + (p.speaker ? "  ·  Speaker " + p.speaker : "");
+}
+function addFinal(which, text, speaker) {
+  if (!text) return;
+  const pane = panes[which];
+  let last = pane.paras[pane.paras.length - 1];
+  const speakerChanged = last && speaker && last.speaker && speaker !== last.speaker;
+  const tooLong = last && last.text.length > 320 && /[.!?…]["')\]]*\s*$/.test(last.text);
+  if (!last || speakerChanged || pane.breakNext || tooLong) {
+    last = { time: new Date(), speaker: speaker || "", text: "" };
+    pane.paras.push(last);
+    pane.breakNext = false;
+    text = text.replace(/^\s+/, "");
+  }
+  if (!last.speaker && speaker) last.speaker = speaker;
+  last.text += text;
+  dirty = true;
+}
+function render(which) {
+  const pane = panes[which];
+  const box = pane.scroll;
+  pane.empty.hidden = pane.paras.length > 0 || !!pane.draft;
+  // create nodes for new paragraphs, update only the last one's text
+  while (pane.nodes.length < pane.paras.length) {
+    const p = document.createElement("p"); p.className = "para";
+    const who = document.createElement("span"); who.className = "who";
+    const body = document.createElement("span");
+    p.append(who, body);
+    box.insertBefore(p, pane.draftNode);
+    pane.nodes.push({ p, who, body });
+  }
+  const n = pane.nodes.length;
+  for (let i = Math.max(0, n - 2); i < n; i++) {
+    pane.nodes[i].who.textContent = speakerLabel(pane.paras[i]);
+    pane.nodes[i].body.textContent = pane.paras[i].text;
+  }
+  if (which === "en") pane.nodes.forEach((node, i) => node.p.classList.toggle("old", i < n - 3));
+  if (!pane.draftNode) {
+    pane.draftNode = document.createElement("p");
+    pane.draftNode.className = "para draft";
+    box.append(pane.draftNode);
+  }
+  pane.draftNode.textContent = pane.draft;
+  pane.draftNode.hidden = !pane.draft;
+  if (pane.stick) box.scrollTop = box.scrollHeight;
+}
+for (const which of ["en", "src"]) {
+  const pane = panes[which];
+  pane.scroll.addEventListener("scroll", () => {
+    const box = pane.scroll;
+    pane.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    pane.jump.hidden = pane.stick;
+  });
+  pane.jump.addEventListener("click", () => { pane.stick = true; pane.jump.hidden = true; pane.scroll.scrollTop = pane.scroll.scrollHeight; });
+}
+function clearAll() {
+  for (const which of ["en", "src"]) {
+    const pane = panes[which];
+    pane.paras = []; pane.draft = ""; pane.breakNext = false;
+    pane.nodes.forEach((n) => n.p.remove()); pane.nodes = [];
+    render(which);
+  }
+  speech.reset();
+  dirty = false;
+  $("savedNote").textContent = "";
+  if (running) sessionId = newSessionId();
+}
+
+/* ---------------- handling what Soniox sends back ---------------- */
+function handleTokens(tokens) {
+  const draft = { en: "", src: "" };
+  for (const t of tokens) {
+    if (!t || typeof t.text !== "string") continue;
+    if (t.text === "<end>" || t.text === "<fin>") {          // the speaker paused: start a new paragraph next time
+      if (t.is_final) panes.src.breakNext = true;
+      continue;
+    }
+    const translated = t.translation_status === "translation";
+    const twoWay = $("modeSel").value === "two_way";
+    // Left pane = translations (plus English that was spoken, in one-way mode). Right pane = the words as spoken.
+    const targets = [];
+    if (translated) targets.push("en"); else targets.push("src");
+    if (!translated && !twoWay && t.translation_status === "none" && t.language === "en") targets.push("en");
+    for (const which of targets) {
+      if (t.is_final) addFinal(which, t.text, t.speaker);
+      else draft[which] += t.text;
+    }
+    if (translated && t.is_final && (t.language || "en") === "en") speech.feed(t.text);
+  }
+  panes.en.draft = draft.en; panes.src.draft = draft.src;
+  render("en"); render("src");
+}
+
+/* ---------------- reading the English aloud ---------------- */
+const speech = {
+  buffer: "", idle: null, pending: 0,
+  feed(text) {
+    this.buffer += text;
+    clearTimeout(this.idle);
+    // speak each complete sentence as soon as it is finished
+    const re = /^[\s\S]*?[.!?…]+["')\]]*(?=\s|$)/;
+    let m;
+    while ((m = this.buffer.match(re))) {
+      this.say(m[0]);
+      this.buffer = this.buffer.slice(m[0].length);
+    }
+    // anything left over is spoken after a short silence
+    this.idle = setTimeout(() => { this.say(this.buffer); this.buffer = ""; }, 2200);
+  },
+  say(text) {
+    text = text.trim();
+    if (!text || !$("speakOn").checked || !("speechSynthesis" in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    const voice = voices.find((v) => v.voiceURI === $("voiceSel").value);
+    if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = "en-GB"; }
+    // speed up a little when the reading falls behind the conversation
+    u.rate = Math.min(1.8, parseFloat($("rateSel").value) + Math.min(0.35, this.pending * 0.08));
+    this.pending++;
+    const done = () => { this.pending = Math.max(0, this.pending - 1); this.show(); };
+    u.onend = done; u.onerror = done;
+    speechSynthesis.speak(u);
+    this.show();
+  },
+  show() { $("skipBtn").hidden = this.pending < 3; },
+  reset() {
+    clearTimeout(this.idle); this.buffer = ""; this.pending = 0;
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    this.show();
+  },
+};
+let voices = [];
+function loadVoices() {
+  if (!("speechSynthesis" in window)) { $("voiceSel").disabled = true; return; }
+  voices = speechSynthesis.getVoices().filter((v) => /^en[-_]/i.test(v.lang) || v.lang === "en");
+  const sel = $("voiceSel");
+  const wanted = prefs.get("voice", "");
+  sel.textContent = "";
+  for (const v of voices) {
+    const o = document.createElement("option");
+    o.value = v.voiceURI; o.textContent = v.name + " (" + v.lang + ")";
+    sel.append(o);
+  }
+  const pick = voices.find((v) => v.voiceURI === wanted)
+    || voices.find((v) => v.lang === navigator.language && v.localService)
+    || voices.find((v) => /en[-_]GB/i.test(v.lang))
+    || voices[0];
+  if (pick) sel.value = pick.voiceURI;
+}
+if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+$("skipBtn").addEventListener("click", () => speech.reset());
+$("speakOn").addEventListener("change", () => { prefs.set("speak", $("speakOn").checked ? "1" : "0"); if (!$("speakOn").checked) speech.reset(); });
+$("voiceSel").addEventListener("change", () => prefs.set("voice", $("voiceSel").value));
+$("rateSel").addEventListener("change", () => prefs.set("rate", $("rateSel").value));
+
+/* ---------------- microphone -> 16 kHz PCM ---------------- */
+const WORKLET = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / ${TARGET_RATE}; this.pos = 0; this.acc = 0; this.n = 0; this.out = new Int16Array(1600); this.len = 0; this.peak = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      const s = ch[i];
+      this.acc += s; this.n++; this.pos += 1;
+      const a = s < 0 ? -s : s; if (a > this.peak) this.peak = a;
+      if (this.pos >= this.ratio) {
+        this.pos -= this.ratio;
+        let v = this.acc / this.n; this.acc = 0; this.n = 0;
+        v = v > 1 ? 1 : v < -1 ? -1 : v;
+        this.out[this.len++] = v < 0 ? v * 32768 : v * 32767;
+        if (this.len === this.out.length) {             // 100 ms of audio
+          const copy = this.out.slice(0);
+          this.port.postMessage({ pcm: copy.buffer, peak: this.peak }, [copy.buffer]);
+          this.len = 0; this.peak = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("capture", Capture);`;
+
+async function startMic() {
+  const deviceId = $("micSel").value;
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      deviceId: deviceId ? { exact: deviceId } : undefined,
+      channelCount: 1,
+      echoCancellation: true,     // keeps the read-aloud voice out of the recording
+      noiseSuppression: false,    // noise suppression tends to cut off people sitting further away
+      autoGainControl: true,
+    },
+  });
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  const source = audioCtx.createMediaStreamSource(micStream);
+  const onChunk = (pcm, peak) => {
+    $("level").style.width = Math.min(100, Math.round(Math.sqrt(peak) * 100)) + "%";
+    if (ws && ws.readyState === WebSocket.OPEN && ws.started) ws.send(pcm);
+  };
+  const mute = audioCtx.createGain(); mute.gain.value = 0;   // keep the graph running without playing the mic back
+  try {
+    if (!audioCtx.audioWorklet) throw new Error("no worklet");
+    if (!audioCtx.captureReady) {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+      try { await audioCtx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      audioCtx.captureReady = true;
+    }
+    workletNode = new AudioWorkletNode(audioCtx, "capture");
+    workletNode.port.onmessage = (e) => onChunk(e.data.pcm, e.data.peak);
+  } catch {
+    // older browsers: same 16 kHz conversion, done on the page instead
+    const node = audioCtx.createScriptProcessor(4096, 1, 1);
+    const ratio = audioCtx.sampleRate / TARGET_RATE;
+    let pos = 0, acc = 0, n = 0, out = new Int16Array(1600), len = 0, peak = 0;
+    node.onaudioprocess = (e) => {
+      const ch = e.inputBuffer.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) {
+        const s = ch[i]; acc += s; n++; pos += 1;
+        const a = s < 0 ? -s : s; if (a > peak) peak = a;
+        if (pos >= ratio) {
+          pos -= ratio;
+          let v = acc / n; acc = 0; n = 0;
+          v = v > 1 ? 1 : v < -1 ? -1 : v;
+          out[len++] = v < 0 ? v * 32768 : v * 32767;
+          if (len === out.length) { onChunk(out.slice(0).buffer, peak); len = 0; peak = 0; }
+        }
+      }
+    };
+    workletNode = node;
+  }
+  source.connect(workletNode); workletNode.connect(mute); mute.connect(audioCtx.destination);
+  micSource = source;
+  listMics();
+}
+let micSource = null;
+/* closeContext: true when listening stops for good, false when only swapping microphones */
+function stopMic(closeContext = true) {
+  if (workletNode) {
+    if (workletNode.port) workletNode.port.onmessage = null; else workletNode.onaudioprocess = null;
+    workletNode.disconnect(); workletNode = null;
+  }
+  if (micSource) { micSource.disconnect(); micSource = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
+  if (closeContext && audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+  $("level").style.width = "0";
+}
+async function listMics() {
+  try {
+    const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput" && d.label);
+    const sel = $("micSel"), current = sel.value || prefs.get("mic", "");
+    sel.textContent = "";
+    const def = document.createElement("option"); def.value = ""; def.textContent = "Default"; sel.append(def);
+    for (const d of devices) {
+      if (d.deviceId === "default") continue;
+      const o = document.createElement("option"); o.value = d.deviceId; o.textContent = d.label; sel.append(o);
+    }
+    if ([...sel.options].some((o) => o.value === current)) sel.value = current;
+  } catch {}
+}
+$("micSel").addEventListener("change", async () => {
+  prefs.set("mic", $("micSel").value);
+  if (running) { stopMic(false); try { await startMic(); } catch (e) { fail(micMessage(e)); } }
+});
+
+/* ---------------- connection to Soniox ---------------- */
+async function connect() {
+  setStatus(retries ? "Reconnecting…" : "Connecting…", "warn");
+  const sessionKey = await store.sessionKey();
+  if (!running) return;
+
+  const twoWay = $("modeSel").value === "two_way";
+  const socket = new WebSocket(SONIOX_WS, ["soniox-api-key", sessionKey]);
+  socket.binaryType = "arraybuffer";
+  ws = socket;
+  socket.onopen = () => {
+    socket.send(JSON.stringify({
+      model: MODEL,
+      audio_format: "pcm_s16le",
+      sample_rate: TARGET_RATE,
+      num_channels: 1,
+      language_hints: ["hr", "en"],
+      enable_language_identification: true,
+      enable_speaker_diarization: true,
+      enable_endpoint_detection: true,
+      translation: twoWay
+        ? { type: "two_way", language_a: "hr", language_b: "en" }
+        : { type: "one_way", target_language: "en" },
+    }));
+    socket.started = true;
+    retries = 0;
+    setStatus("Listening", "live");
+    notice("");
+    clearInterval(pingTimer);
+    let id = 0;
+    pingTimer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping", id: ++id })); }, 5000);
+  };
+  socket.onmessage = (e) => {
+    if (typeof e.data !== "string") return;
+    let msg; try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.error_code) {
+      socket.failed = true;
+      const fatal = [400, 401, 402, 403].includes(msg.error_code);
+      let text = "Soniox: " + (msg.error_message || msg.error_type || ("error " + msg.error_code));
+      if ([401, 403].includes(msg.error_code)) text += " Check the key under Settings, Change key.";
+      if (fatal) fail(text); else notice(text + " Reconnecting…", true);
+      return;
+    }
+    if (Array.isArray(msg.tokens) && msg.tokens.length) handleTokens(msg.tokens);
+  };
+  socket.onclose = () => {
+    clearInterval(pingTimer);
+    if (ws === socket) ws = null;
+    if (!running) return;
+    // dropped while the user still wants it on: try again, a little slower each time
+    if (retries >= 6) return fail("The connection keeps dropping. Check the internet connection and press Start again.");
+    retries++;
+    setStatus("Reconnecting…", "warn");
+    setTimeout(() => { if (running && !ws) connect().catch(onConnectError); }, Math.min(8000, 800 * retries));
+  };
+}
+function onConnectError(err) {
+  if (!running) return;
+  if (err.noKey) { stop(); showSetup(true); return; }
+  if (err.fatal || retries >= 6) return fail(err.message);
+  retries++;
+  notice(err.message + " Trying again…", true);
+  setTimeout(() => { if (running && !ws) connect().catch(onConnectError); }, Math.min(8000, 1000 * retries));
+}
+function micMessage(e) {
+  if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) return "The browser blocked the microphone. Click the icon at the left of the address bar, allow the microphone, and press Start again.";
+  if (e && (e.name === "NotFoundError" || e.name === "OverconstrainedError")) return "No microphone was found. Check one is connected, or choose “Default” under Microphone.";
+  return "Could not open the microphone: " + (e && e.message ? e.message : e);
+}
+
+/* ---------------- start / stop ---------------- */
+function newSessionId() {
+  const d = new Date(), z = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+}
+async function start() {
+  if (running) return;
+  running = true; retries = 0;
+  $("goBtn").textContent = "Stop"; $("goBtn").classList.add("on");
+  $("modeSel").disabled = true;
+  notice("");
+  if (!sessionId) sessionId = newSessionId();
+  closeSettings();
+  // phones only let sound and recording begin from a tap, so open the audio engine right here in the click
+  try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+  // a silent utterance from this click lets the browser read aloud later without another click
+  if ("speechSynthesis" in window) { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); }
+  try {
+    setStatus("Opening microphone…", "warn");
+    await startMic();
+  } catch (e) { return fail(micMessage(e)); }
+  if (!running) return stopMic();
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+  clearInterval(saveTimer);
+  saveTimer = setInterval(autosave, 15000);
+  connect().catch(onConnectError);
+}
+function stop() {
+  if (!running) return;
+  running = false;
+  $("goBtn").textContent = "Start listening"; $("goBtn").classList.remove("on");
+  $("modeSel").disabled = false;
+  stopMic();
+  clearInterval(pingTimer); clearInterval(saveTimer);
+  if (ws) {
+    const socket = ws;
+    try { if (socket.readyState === WebSocket.OPEN) socket.send(""); } catch {}   // empty text frame = "that is all", Soniox sends the last words then closes
+    setTimeout(() => { try { socket.close(); } catch {} }, 4000);
+  }
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  setStatus("Stopped");
+  setTimeout(autosave, 4500);
+}
+function fail(message) {
+  stop();
+  setStatus("Stopped");
+  notice(message, true);
+}
+$("goBtn").addEventListener("click", () => (running ? stop() : start()));
+document.addEventListener("visibilitychange", async () => {
+  if (running && document.visibilityState === "visible" && "wakeLock" in navigator) {
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+  }
+});
+
+/* ---------------- saving the transcript ---------------- */
+function transcriptText() {
+  const block = (title, pane) => title + "\n" + "-".repeat(title.length) + "\n" +
+    pane.paras.map((p) => `[${clock(p.time)}${p.speaker ? " Speaker " + p.speaker : ""}] ${p.text.trim()}`).join("\n\n") + "\n";
+  return "Live Translator transcript, " + new Date().toLocaleString() + "\n\n" +
+    block("ENGLISH", panes.en) + "\n\n" + block("AS SPOKEN", panes.src);
+}
+async function autosave() {
+  if (!dirty || !sessionId) return;
+  dirty = false;
+  try { $("savedNote").textContent = await store.saveTranscript(sessionId, transcriptText()); }
+  catch { dirty = true; }
+}
+/* what Download and Share hand over: what is on screen, or on the phone the last kept transcript if the screen is empty */
+function currentTranscript() {
+  if (panes.en.paras.length || panes.src.paras.length) return transcriptText();
+  return (!HELPER && prefs.get("transcript", "")) || transcriptText();
+}
+$("downloadBtn").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([currentTranscript()], { type: "text/plain" }));
+  a.download = "transcript-" + (sessionId || newSessionId()) + ".txt";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+if (navigator.share) {
+  $("shareBtn").hidden = false;
+  $("shareBtn").addEventListener("click", () => {
+    navigator.share({ title: "Live Translator transcript", text: currentTranscript() }).catch(() => {});
+  });
+}
+function closeSettings() { $("tools").classList.remove("open"); $("settingsBtn").setAttribute("aria-expanded", "false"); }
+$("settingsBtn").addEventListener("click", () => {
+  const open = $("tools").classList.toggle("open");
+  $("settingsBtn").setAttribute("aria-expanded", String(open));
+});
+let clearArmed = null;
+$("clearBtn").addEventListener("click", async () => {
+  if (!clearArmed) {                       // first click asks, second click does it
+    $("clearBtn").textContent = "Really clear?";
+    clearArmed = setTimeout(() => { clearArmed = null; $("clearBtn").textContent = "Clear"; }, 3000);
+    return;
+  }
+  clearTimeout(clearArmed); clearArmed = null; $("clearBtn").textContent = "Clear";
+  await autosave();                        // the saved file keeps what was on screen
+  clearAll();
+});
+
+/* ---------------- other settings ---------------- */
+function applySize() { document.documentElement.style.setProperty("--en-size", $("sizeSel").value + "px"); }
+$("sizeSel").addEventListener("change", () => { prefs.set("size", $("sizeSel").value); applySize(); });
+function applyMode() {
+  const twoWay = $("modeSel").value === "two_way";
+  $("enTitle").textContent = twoWay ? "Translation" : "English";
+}
+$("modeSel").addEventListener("change", () => { prefs.set("mode", $("modeSel").value); applyMode(); });
+for (const [id, key] of [["rateSel", "rate"], ["sizeSel", "size"], ["modeSel", "mode"]]) {
+  const v = prefs.get(key, ""); if (v && [...$(id).options].some((o) => o.value === v)) $(id).value = v;
+}
+$("speakOn").checked = prefs.get("speak", "1") === "1";
+applySize(); applyMode();
+
+/* ---------------- first-run setup ---------------- */
+function showSetup(canCancel) {
+  $("setup").hidden = false; $("panes").hidden = true; $("tools").hidden = true; $("goBtn").hidden = true;
+  $("cancelSetup").hidden = !canCancel;
+  $("keyInput").value = "";
+}
+function hideSetup() {
+  $("setup").hidden = true; $("panes").hidden = false; $("tools").hidden = false; $("goBtn").hidden = false;
+}
+$("keyBtn").addEventListener("click", () => { if (running) stop(); showSetup(true); });
+$("cancelSetup").addEventListener("click", hideSetup);
+$("keyForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const key = $("keyInput").value.trim();
+  if (!key) return;
+  try {
+    await store.saveKey(key);
+    $("keyInput").value = "";
+    notice("Key saved. Press Start listening to try it.");
+    hideSetup();
+  } catch (err) { notice(err.message, true); }
+});
+(async function init() {
+  if (!HELPER) $("keyNote").textContent = "The key is saved in this browser on this device only, and is only ever sent to Soniox. Anyone who can unlock this device could use it, so do not save it on a shared one.";
+  if (!navigator.mediaDevices || !(window.AudioContext || window.webkitAudioContext)) {
+    notice(HELPER ? "This browser cannot record here. Open the page in Chrome at http://localhost:47810"
+                  : "This browser cannot use the microphone on this page. Open it in Safari or Chrome, using the https address.", true);
+    $("goBtn").disabled = true;
+  }
+  try { if (!(await store.hasKey())) showSetup(false); }
+  catch { notice(NO_HELPER_MSG, true); }
+  listMics();
+})();
+window.addEventListener("pagehide", () => {
+  if (!dirty || !sessionId) return;
+  if (!HELPER) { try { localStorage.setItem("lt.transcript", transcriptText()); } catch {} return; }
+  navigator.sendBeacon && navigator.sendBeacon("/api/save", new Blob([JSON.stringify({ id: sessionId, text: transcriptText() })], { type: "application/json" }));
+});
+</script>
+</body>
+</html>
