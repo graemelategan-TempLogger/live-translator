@@ -9,33 +9,38 @@
 <meta name="robots" content="noindex">
 <title>Live Translator</title>
 <style>
-  /* Layout: a fixed control bar on top, two reading panes below (English large, Croatian beside it), settings in a strip at the bottom. */
+  /* Layout: a slim title bar, two reading cards (English large, the original beside or below it),
+     one big Start button docked at the bottom, and settings in a panel that slides in. */
   :root {
-    --bg: #f3f5f7;
+    --bg: #eef1f5;
     --panel: #ffffff;
-    --ink: #14202b;
-    --muted: #5b6b7a;
-    --line: #d8dfe6;
-    --accent: #17548f;
+    --ink: #121c26;
+    --muted: #5d6c7b;
+    --line: #dde3ea;
+    --accent: #1a5fa3;
     --accent-ink: #ffffff;
     --live: #c62f3a;
     --ok: #1f7a4d;
-    --soft: #e8eef4;
+    --soft: #e6ecf2;
+    --shadow: 0 1px 2px rgba(16,28,40,.06), 0 8px 24px rgba(16,28,40,.07);
+    --sp1: #1a5fa3; --sp2: #a5500f; --sp3: #1f7a4d; --sp4: #8a3fa0; --sp5: #b0304a; --sp6: #56700f;
     --en-size: 26px;
     --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0e151b;
-      --panel: #16202a;
-      --ink: #e8eef3;
+      --bg: #0b1117;
+      --panel: #151e27;
+      --ink: #e9eef3;
       --muted: #93a4b3;
-      --line: #2a3846;
+      --line: #263341;
       --accent: #6cb0ee;
       --accent-ink: #08131d;
       --live: #f0616c;
       --ok: #55c08c;
-      --soft: #1e2b37;
+      --soft: #1d2a36;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.25);
+      --sp1: #6cb0ee; --sp2: #eba35c; --sp3: #55c08c; --sp4: #c992dc; --sp5: #f28a9c; --sp6: #b3cc62;
       color-scheme: dark;
     }
   }
@@ -49,106 +54,167 @@
     -webkit-text-size-adjust: 100%;
   }
   [hidden] { display: none !important; }
-  #settingsBtn { display: none; }
   button, select, input { font: inherit; color: inherit; }
   button { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  /* ---------- top bar ---------- */
-  .bar {
-    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  /* ---------- title bar ---------- */
+  .bar { display: flex; align-items: center; gap: 12px; padding: 12px 20px 4px; }
+  .bar h1 { font-size: 18px; margin: 0; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+  .spacer { flex: 1; }
+  .status {
+    display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+    background: var(--panel); border-radius: 999px; padding: 6px 12px; box-shadow: var(--shadow);
+    color: var(--muted); font-size: 13px; font-weight: 550;
   }
-  .bar h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .01em; }
-  .status { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; min-width: 0; }
+  #statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
   .status.live .dot { background: var(--live); animation: pulse 1.4s ease-in-out infinite; }
   .status.live { color: var(--ink); }
   .status.warn .dot { background: #d99a1c; }
   @keyframes pulse { 50% { opacity: .35; } }
-  @media (prefers-reduced-motion: reduce) { .status.live .dot { animation: none; } }
-  .meter { width: 90px; height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; flex: none; }
+  .meter { width: 44px; height: 5px; border-radius: 3px; background: var(--soft); overflow: hidden; flex: none; }
   .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .08s linear; }
-  .spacer { flex: 1; }
-  .go {
-    border: 0; border-radius: 8px; padding: 9px 22px; font-weight: 650; font-size: 15px;
-    background: var(--accent); color: var(--accent-ink);
+  .iconbtn {
+    display: inline-flex; align-items: center; gap: 7px; flex: none;
+    border: 0; background: var(--panel); border-radius: 999px; padding: 7px 14px 7px 10px;
+    box-shadow: var(--shadow); font-size: 14px; font-weight: 550;
   }
-  .go.on { background: var(--live); color: #fff; }
-  .go:disabled { opacity: .55; cursor: default; }
-  .ghost { border: 1px solid var(--line); background: transparent; border-radius: 8px; padding: 7px 12px; }
+  .iconbtn svg { width: 20px; height: 20px; }
+  .iconbtn:hover { background: var(--soft); }
+  .ghost { border: 1px solid var(--line); background: transparent; border-radius: 10px; padding: 9px 12px; }
   .ghost:hover { background: var(--soft); }
 
   /* ---------- message strip ---------- */
-  .notice { padding: 9px 16px; background: var(--soft); border-bottom: 1px solid var(--line); font-size: 14px; }
+  .notice { margin: 8px 20px 0; padding: 10px 14px; background: var(--soft); border-radius: 12px; font-size: 14px; }
   .notice.error { color: var(--live); }
 
-  /* ---------- panes ---------- */
-  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 12px; padding: 12px 16px; }
-  .pane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; position: relative; }
+  /* ---------- reading cards ---------- */
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; padding: 12px 20px 4px; }
+  body.nosrc main { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 1100px; margin: 0 auto; }
+  body.nosrc #srcPane { display: none; }
+  .pane { background: var(--panel); border-radius: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; position: relative; overflow: hidden; }
   .pane h2 {
-    margin: 0; padding: 8px 14px; font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em;
-    color: var(--muted); border-bottom: 1px solid var(--line);
+    margin: 0; padding: 14px 20px 6px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em;
+    color: var(--muted);
   }
-  .scroll { flex: 1; overflow-y: auto; padding: 14px 16px 28px; }
-  .para { margin: 0 0 .75em; }
-  .para .who { display: block; font-size: 11.5px; color: var(--muted); letter-spacing: .04em; margin-bottom: 1px; font-variant-numeric: tabular-nums; }
+  .scroll { flex: 1; overflow-y: auto; padding: 6px 20px 30px; }
+  .para { margin: 0 0 .8em; }
+  .para .who {
+    display: block; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .02em; margin-bottom: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .para[data-sp="1"] .who { color: var(--sp1); } .para[data-sp="2"] .who { color: var(--sp2); }
+  .para[data-sp="3"] .who { color: var(--sp3); } .para[data-sp="4"] .who { color: var(--sp4); }
+  .para[data-sp="5"] .who { color: var(--sp5); } .para[data-sp="6"] .who { color: var(--sp6); }
   .draft { color: var(--muted); }
-  #enPane .para { font-size: var(--en-size); line-height: 1.32; }
-  #enPane .para.old { opacity: .62; }
-  #srcPane .para { font-size: 16px; }
-  .empty { color: var(--muted); font-size: 15px; max-width: 46ch; }
+  #enPane .para { font-size: var(--en-size); line-height: 1.32; letter-spacing: -.005em; }
+  #enPane .para.old { opacity: .55; }
+  #srcPane .para { font-size: 16px; color: var(--muted); }
+  #srcPane .para > span:last-child { color: var(--ink); opacity: .82; }
+  .empty { color: var(--muted); font-size: 16px; max-width: 40ch; margin: 12vh auto 0; text-align: center; }
+  #srcPane .empty { font-size: 15px; margin-top: 6vh; }
   .jump {
-    position: absolute; right: 14px; bottom: 12px; border: 0; border-radius: 16px; padding: 6px 12px;
-    background: var(--accent); color: var(--accent-ink); font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+    position: absolute; right: 14px; bottom: 12px; border: 0; border-radius: 999px; padding: 7px 14px;
+    background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 600; box-shadow: 0 2px 10px rgba(0,0,0,.25);
   }
 
-  /* ---------- settings strip ---------- */
-  .tools {
-    display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
-    padding: 10px 16px; background: var(--panel); border-top: 1px solid var(--line); font-size: 13.5px;
+  /* ---------- the dock: Start / Stop ---------- */
+  .dock { display: flex; justify-content: center; align-items: center; gap: 10px; padding: 12px 20px 16px; }
+  .go {
+    display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+    border: 0; border-radius: 999px; min-width: 260px; height: 54px; padding: 0 28px;
+    font-weight: 700; font-size: 17px; background: var(--accent); color: var(--accent-ink);
+    box-shadow: 0 6px 18px rgba(26,95,163,.32);
   }
-  .tools label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-  .tools select { border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 4px 6px; max-width: 190px; }
-  .tools input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
-  .tools .strong { color: var(--ink); font-weight: 600; }
-  .saved { color: var(--muted); font-size: 12.5px; }
+  .dock .go::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: currentColor; flex: none; }
+  .go.on { background: var(--live); color: #fff; box-shadow: 0 6px 18px rgba(198,47,58,.32); }
+  .dock .go.on::before { border-radius: 2px; }
+  .go:disabled { opacity: .55; cursor: default; box-shadow: none; }
+  .go:active:not(:disabled) { transform: scale(.985); }
+  .dock .ghost { height: 54px; border-radius: 999px; padding: 0 20px; background: var(--panel); border-color: transparent; box-shadow: var(--shadow); font-weight: 600; white-space: nowrap; }
+
+  /* ---------- settings panel ---------- */
+  .shade { position: fixed; inset: 0; background: rgba(8,14,20,.45); z-index: 20; }
+  .tools {
+    position: fixed; z-index: 21; top: 0; right: 0; bottom: 0; width: min(390px, 100%);
+    display: none; flex-direction: column; gap: 18px; overflow-y: auto;
+    background: var(--bg); padding: calc(16px + env(safe-area-inset-top, 0px)) 18px calc(22px + env(safe-area-inset-bottom, 0px));
+    box-shadow: -10px 0 40px rgba(0,0,0,.2);
+  }
+  .tools.open { display: flex; animation: slideIn .2s ease-out; }
+  @keyframes slideIn { from { transform: translateX(24px); opacity: 0; } }
+  @keyframes slideUp { from { transform: translateY(32px); opacity: 0; } }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; }
+  .sheet-head h2 { margin: 0; font-size: 20px; font-weight: 700; }
+  .sheet-head button { border: 0; background: transparent; color: var(--accent); font-weight: 700; font-size: 16px; padding: 6px 4px; }
+  .group h3 { margin: 0 0 6px 4px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
+  .rows { background: var(--panel); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 50px; padding: 6px 14px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row > span { flex: none; font-weight: 550; }
+  .row select {
+    border: 0; background: transparent; color: var(--muted); font-size: 16px; padding: 8px 0 8px 8px;
+    min-width: 0; max-width: 62%; text-align: right; text-align-last: right;
+  }
+  .switch input {
+    -webkit-appearance: none; appearance: none; margin: 0; flex: none; cursor: pointer;
+    width: 48px; height: 29px; border-radius: 999px; background: var(--line); position: relative; transition: background .15s;
+  }
+  .switch input::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 23px; height: 23px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .15s;
+  }
+  .switch input:checked { background: var(--ok); }
+  .switch input:checked::after { transform: translateX(19px); }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .btns .ghost { background: var(--panel); border-color: transparent; box-shadow: var(--shadow); border-radius: 12px; padding: 13px 8px; font-weight: 600; }
+  .btns .ghost.wide { grid-column: 1 / -1; }
+  .saved { color: var(--muted); font-size: 12.5px; margin: 8px 4px 0; min-height: 1em; }
 
   /* ---------- setup card ---------- */
-  .setup { flex: 1; overflow-y: auto; padding: 28px 16px; }
-  .card { max-width: 620px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px 26px; }
-  .card h2 { margin: 0 0 6px; font-size: 20px; }
+  .setup { flex: 1; overflow-y: auto; padding: 24px 20px; }
+  .card { max-width: 620px; margin: 0 auto; background: var(--panel); border-radius: 18px; box-shadow: var(--shadow); padding: 26px 28px; }
+  .card h2 { margin: 0 0 6px; font-size: 21px; }
   .card p { color: var(--muted); margin: 0 0 14px; }
   .card ol { padding-left: 20px; margin: 0 0 18px; display: grid; gap: 8px; }
   .card a { color: var(--accent); }
   .keyrow { display: flex; gap: 8px; flex-wrap: wrap; }
-  .keyrow input { flex: 1; min-width: 220px; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 9px 11px; }
+  .keyrow input { flex: 1; min-width: 220px; border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 12px 14px; font-size: 16px; }
+  .keyrow .go { min-width: 0; height: 48px; box-shadow: none; }
   .small { font-size: 13px; color: var(--muted); margin-top: 12px; }
 
+  @media (prefers-reduced-motion: reduce) {
+    .status.live .dot, .tools.open { animation: none; }
+    .switch input, .switch input::after { transition: none; }
+  }
+
   @media (max-width: 760px) {
-    main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1.6fr) minmax(0, 1fr); }
-    .meter { width: 34px; }
-    .bar { gap: 8px; padding: 8px 12px; flex-wrap: nowrap; }
-    .bar h1, .bar .spacer { display: none; }
-    .bar .status { flex: 1; }
-    #statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bar button { white-space: nowrap; flex: none; }
-    main { padding: 8px; gap: 8px; }
-    .scroll { padding: 10px 12px 24px; }
+    .bar { padding: 10px 12px 2px; gap: 8px; }
+    .bar h1 { font-size: 17px; }
+    .iconbtn { padding: 8px; }
+    .iconbtn span { display: none; }
+    .notice { margin: 8px 12px 0; }
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.9fr) minmax(0, 1fr); padding: 10px 12px 2px; gap: 10px; }
+    body.nosrc main { grid-template-rows: minmax(0, 1fr); }
+    .pane { border-radius: 16px; }
+    .pane h2 { padding: 12px 16px 4px; }
+    .scroll { padding: 4px 16px 26px; }
     #srcPane .para { font-size: 15px; }
-    /* on a phone the settings fold away behind a button so the text gets the screen */
-    #settingsBtn { display: inline-block; }
-    .tools { display: none; padding: 12px; gap: 12px; max-height: 55dvh; overflow-y: auto; }
-    .tools.open { display: grid; grid-template-columns: 1fr 1fr; }
-    .tools label { flex-direction: column; align-items: flex-start; gap: 3px; }
-    .tools label.strong { flex-direction: row; align-items: center; grid-column: 1 / -1; font-size: 15px; }
-    .tools select { max-width: 100%; width: 100%; padding: 8px 6px; font-size: 16px; }
-    .tools .spacer { display: none; }
-    .tools .saved { grid-column: 1 / -1; }
-    .tools .ghost { padding: 10px 8px; }
-    .go { padding: 10px 16px; }
-    .keyrow input { font-size: 16px; }
-    .card { padding: 18px 16px; }
+    .empty { margin-top: 7vh; }
+    #srcPane .empty { margin-top: 2vh; }
+    .dock { padding: 10px 12px 12px; }
+    .go { flex: 1; min-width: 0; height: 56px; }
+    .dock .ghost { height: 56px; }
+    .keyrow .go { flex: none; width: 100%; }
+    /* on a phone the settings come up from the bottom */
+    .tools {
+      top: auto; left: 0; width: 100%; max-height: 88dvh; border-radius: 22px 22px 0 0;
+      padding-top: 16px; box-shadow: 0 -10px 40px rgba(0,0,0,.25);
+    }
+    .tools.open { animation-name: slideUp; }
+    .setup { padding: 14px 12px; }
+    .card { padding: 20px 18px; }
   }
 </style>
 </head>
@@ -156,12 +222,12 @@
 
 <header class="bar">
   <h1>Live Translator</h1>
-  <span class="status" id="status"><span class="dot"></span><span id="statusText">Ready</span></span>
-  <span class="meter" title="Microphone level"><i id="level"></i></span>
   <span class="spacer"></span>
-  <button class="ghost" id="skipBtn" hidden>Skip to latest</button>
-  <button class="ghost" id="settingsBtn" aria-expanded="false" aria-controls="tools">Settings</button>
-  <button class="go" id="goBtn">Start listening</button>
+  <span class="status" id="status"><span class="dot"></span><span id="statusText">Ready</span><span class="meter" title="Microphone level"><i id="level"></i></span></span>
+  <button class="iconbtn" id="settingsBtn" aria-label="Settings" aria-expanded="false" aria-controls="tools">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+    <span>Settings</span>
+  </button>
 </header>
 
 <div class="notice" id="notice" hidden></div>
@@ -203,47 +269,78 @@
   </section>
 </main>
 
-<footer class="tools" id="tools">
-  <label class="strong"><input type="checkbox" id="speakOn" checked> Read aloud</label>
-  <label>Voice <select id="voiceSel"></select></label>
-  <label>Speed
-    <select id="rateSel">
-      <option value="0.9">Slow</option>
-      <option value="1.05" selected>Normal</option>
-      <option value="1.25">Fast</option>
-      <option value="1.45">Very fast</option>
-    </select>
-  </label>
-  <label>Volume
-    <select id="volSel">
-      <option value="1.5">Normal</option>
-      <option value="3" selected>Loud</option>
-      <option value="5">Very loud</option>
-      <option value="8">Maximum</option>
-    </select>
-  </label>
-  <label>Microphone <select id="micSel"><option value="">Default</option></select></label>
-  <label>Translate
-    <select id="modeSel">
-      <option value="one_way" selected>Croatian → English</option>
-      <option value="two_way">Both ways</option>
-    </select>
-  </label>
-  <label>Text
-    <select id="sizeSel">
-      <option value="20">Small</option>
-      <option value="26" selected>Medium</option>
-      <option value="34">Large</option>
-      <option value="44">Very large</option>
-    </select>
-  </label>
-  <span class="spacer"></span>
-  <span class="saved" id="savedNote"></span>
-  <button class="ghost" id="shareBtn" hidden>Share transcript</button>
-  <button class="ghost" id="downloadBtn">Download transcript</button>
-  <button class="ghost" id="clearBtn">Clear</button>
-  <button class="ghost" id="keyBtn">Change key</button>
-</footer>
+<div class="dock" id="dock">
+  <button class="ghost" id="skipBtn" hidden>Skip to latest</button>
+  <button class="go" id="goBtn">Start listening</button>
+</div>
+
+<div class="shade" id="shade" hidden></div>
+<aside class="tools" id="tools" aria-label="Settings">
+  <div class="sheet-head"><h2>Settings</h2><button id="doneBtn">Done</button></div>
+
+  <section class="group">
+    <h3>Voice</h3>
+    <div class="rows">
+      <label class="row switch"><span>Read aloud</span><input type="checkbox" id="speakOn" checked></label>
+      <label class="row"><span>Voice</span><select id="voiceSel"></select></label>
+      <label class="row"><span>Speed</span>
+        <select id="rateSel">
+          <option value="0.9">Slow</option>
+          <option value="1.05" selected>Normal</option>
+          <option value="1.25">Fast</option>
+          <option value="1.45">Very fast</option>
+        </select>
+      </label>
+      <label class="row"><span>Volume</span>
+        <select id="volSel">
+          <option value="1.5">Normal</option>
+          <option value="3" selected>Loud</option>
+          <option value="5">Very loud</option>
+          <option value="8">Maximum</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section class="group">
+    <h3>Listening</h3>
+    <div class="rows">
+      <label class="row"><span>Microphone</span><select id="micSel"><option value="">Default</option></select></label>
+      <label class="row"><span>Translate</span>
+        <select id="modeSel">
+          <option value="one_way" selected>Croatian → English</option>
+          <option value="two_way">Both ways</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section class="group">
+    <h3>Display</h3>
+    <div class="rows">
+      <label class="row"><span>Text size</span>
+        <select id="sizeSel">
+          <option value="20">Small</option>
+          <option value="26" selected>Medium</option>
+          <option value="34">Large</option>
+          <option value="44">Very large</option>
+        </select>
+      </label>
+      <label class="row switch"><span>Show original words</span><input type="checkbox" id="srcOn" checked></label>
+    </div>
+  </section>
+
+  <section class="group">
+    <h3>Transcript</h3>
+    <div class="btns">
+      <button class="ghost" id="shareBtn" hidden>Share</button>
+      <button class="ghost" id="downloadBtn">Download</button>
+      <button class="ghost" id="clearBtn">Clear</button>
+      <button class="ghost wide" id="keyBtn">Change Soniox key</button>
+    </div>
+    <p class="saved" id="savedNote"></p>
+  </section>
+</aside>
 
 <script>
 "use strict";
@@ -374,6 +471,8 @@ function render(which) {
   const n = pane.nodes.length;
   for (let i = Math.max(0, n - 2); i < n; i++) {
     pane.nodes[i].who.textContent = speakerLabel(pane.paras[i]);
+    const sp = parseInt(pane.paras[i].speaker, 10);                  // each speaker gets their own colour
+    pane.nodes[i].p.dataset.sp = sp > 0 ? String((sp - 1) % 6 + 1) : "";
     pane.nodes[i].body.textContent = pane.paras[i].text;
   }
   if (which === "en") pane.nodes.forEach((node, i) => node.p.classList.toggle("old", i < n - 3));
@@ -941,11 +1040,15 @@ if (navigator.share) {
     navigator.share({ title: "Live Translator transcript", text: currentTranscript() }).catch(() => {});
   });
 }
-function closeSettings() { $("tools").classList.remove("open"); $("settingsBtn").setAttribute("aria-expanded", "false"); }
+function closeSettings() { $("tools").classList.remove("open"); $("shade").hidden = true; $("settingsBtn").setAttribute("aria-expanded", "false"); }
 $("settingsBtn").addEventListener("click", () => {
   const open = $("tools").classList.toggle("open");
+  $("shade").hidden = !open;
   $("settingsBtn").setAttribute("aria-expanded", String(open));
 });
+$("doneBtn").addEventListener("click", closeSettings);
+$("shade").addEventListener("click", closeSettings);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
 let clearArmed = null;
 $("clearBtn").addEventListener("click", async () => {
   if (!clearArmed) {                       // first click asks, second click does it
@@ -970,16 +1073,21 @@ for (const [id, key] of [["rateSel", "rate"], ["sizeSel", "size"], ["modeSel", "
   const v = prefs.get(key, ""); if (v && [...$(id).options].some((o) => o.value === v)) $(id).value = v;
 }
 $("speakOn").checked = prefs.get("speak", "1") === "1";
+function applySrc() { document.body.classList.toggle("nosrc", !$("srcOn").checked); for (const w of ["en", "src"]) if (panes[w].stick) panes[w].scroll.scrollTop = panes[w].scroll.scrollHeight; }
+$("srcOn").checked = prefs.get("src", "1") === "1";
+$("srcOn").addEventListener("change", () => { prefs.set("src", $("srcOn").checked ? "1" : "0"); applySrc(); });
+applySrc();
 applySize(); applyMode();
 
 /* ---------------- first-run setup ---------------- */
 function showSetup(canCancel) {
-  $("setup").hidden = false; $("panes").hidden = true; $("tools").hidden = true; $("goBtn").hidden = true;
+  closeSettings();
+  $("setup").hidden = false; $("panes").hidden = true; $("dock").hidden = true; $("settingsBtn").hidden = true;
   $("cancelSetup").hidden = !canCancel;
   $("keyInput").value = "";
 }
 function hideSetup() {
-  $("setup").hidden = true; $("panes").hidden = false; $("tools").hidden = false; $("goBtn").hidden = false;
+  $("setup").hidden = true; $("panes").hidden = false; $("dock").hidden = false; $("settingsBtn").hidden = false;
 }
 $("keyBtn").addEventListener("click", () => { if (running) stop(); showSetup(true); });
 $("cancelSetup").addEventListener("click", hideSetup);
