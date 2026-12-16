@@ -144,6 +144,7 @@
     background: var(--bg); padding: calc(16px + env(safe-area-inset-top, 0px)) 18px calc(22px + env(safe-area-inset-bottom, 0px));
     box-shadow: -10px 0 40px rgba(0,0,0,.2);
   }
+  .tools > * { flex: none; }
   .tools.open { display: flex; animation: slideIn .2s ease-out; }
   @keyframes slideIn { from { transform: translateX(24px); opacity: 0; } }
   @keyframes slideUp { from { transform: translateY(32px); opacity: 0; } }
@@ -169,6 +170,10 @@
   }
   .switch input:checked { background: var(--ok); }
   .switch input:checked::after { transform: translateX(19px); }
+  .pick { width: 100%; border: 0; background: transparent; text-align: left; font-weight: 550; flex: none; }
+  .pick:hover { background: var(--soft); }
+  .pick.on { color: var(--accent); }
+  .pick.on::after { content: "✓"; font-weight: 700; }
   .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .btns .ghost { background: var(--panel); border-color: transparent; box-shadow: var(--shadow); border-radius: 12px; padding: 13px 8px; font-weight: 600; }
   .btns .ghost.wide { grid-column: 1 / -1; }
@@ -286,6 +291,7 @@
       <label class="row switch"><span>Read aloud</span><input type="checkbox" id="speakOn" checked></label>
       <label class="row"><span id="voiceLabel">Voice</span><select id="voiceSel"></select></label>
       <label class="row"><span>Women's voice</span><select id="femSel"></select></label>
+      <label class="row switch"><span>Own voice for each person</span><input type="checkbox" id="eachOn" checked></label>
       <label class="row"><span>Speed</span>
         <select id="rateSel">
           <option value="0.9">Slow</option>
@@ -305,7 +311,7 @@
     </div>
   </section>
 
-  <p class="hint" id="femHint">Men and women are told apart by how deep their voice is. If it gets someone wrong, tap their speaker name on the screen to switch their voice.</p>
+  <p class="hint" id="femHint">Men and women are told apart by how deep their voice is. Tap a speaker's name on the screen to choose their voice yourself.</p>
 
   <section class="group">
     <h3>Listening</h3>
@@ -345,6 +351,13 @@
     </div>
     <p class="saved" id="savedNote"></p>
   </section>
+</aside>
+
+<aside class="tools" id="picker" aria-label="Choose a voice">
+  <div class="sheet-head"><h2 id="pickTitle">Speaker</h2><button id="pickDone">Done</button></div>
+  <div class="rows"><button class="row pick" data-voice="">Choose automatically</button></div>
+  <section class="group"><h3>Men</h3><div class="rows" id="pickMen"></div></section>
+  <section class="group"><h3>Women</h3><div class="rows" id="pickWomen"></div></section>
 </aside>
 
 <script>
@@ -432,9 +445,31 @@ const panes = {
    each speaker's voice is. Speaker numbers start again on every new connection, hence the epoch in the key. */
 let epoch = 0, lastSpeaker = "";
 let pitchLog = [];                 // {t: ms into this connection's audio, f0: pitch in Hz}
-const genders = new Map();         // "epoch:speaker" -> {f0s, g: "m" | "f" | "", manual}
+const genders = new Map();         // "epoch:speaker" -> {f0s, g: "m" | "f" | "", auto: voice given by the page, voice: voice the user picked}
 const speakerKey = (speaker) => (speaker ? epoch + ":" + speaker : "");
-function twoVoices() { return !!$("femSel").value && $("voiceSel").value.startsWith("soniox:"); }
+function naturalOn() { return $("voiceSel").value.startsWith("soniox:"); }
+function speakerVoices() { return naturalOn() && (!!$("femSel").value || $("eachOn").checked); }
+function speakerState(key) {
+  let s = genders.get(key);
+  if (!s) { s = { f0s: [], g: "", auto: "", voice: "" }; genders.set(key, s); }
+  return s;
+}
+/* the voice the page gives a speaker: the chosen men's or women's voice first, then one nobody else has yet */
+function autoVoice(key) {
+  const s = genders.get(key), men = $("voiceSel").value.slice(7), women = $("femSel").value;
+  const female = s.g === "f" && !!women, first = female ? women : men;
+  if (!$("eachOn").checked) return first;
+  const pool = [first, ...SONIOX_VOICES.filter(([n, kind]) => n !== first && /female/.test(kind) === female).map(([n]) => n)];
+  const used = {};
+  for (const [k, o] of genders) if (k !== key && k.split(":")[0] === key.split(":")[0]) { const v = o.voice || o.auto; if (v) used[v] = (used[v] || 0) + 1; }
+  return pool.reduce((best, n) => ((used[n] || 0) < (used[best] || 0) ? n : best), pool[0]);
+}
+/* after a change in Settings: hand the voices out again, in the order people first spoke */
+function reassignVoices() {
+  if (!naturalOn()) return;
+  for (const s of genders.values()) s.auto = "";
+  for (const [key, s] of genders) if (s.g && !s.voice) s.auto = autoVoice(key);
+}
 /* the pitch of 100 ms of sound, or 0 when nobody is clearly speaking */
 function pitchOf(x) {
   const N = Math.min(x.length, 1200), off = (x.length - N) >> 1, lo = 53, hi = 228, W = N - hi;
@@ -460,23 +495,23 @@ function pitchOf(x) {
   return 0;
 }
 function notePitch(key, f0s) {
-  let s = genders.get(key);
-  if (!s) { s = { f0s: [], g: "", manual: false }; genders.set(key, s); }
+  const s = speakerState(key);
   if (s.f0s.length < 300) s.f0s.push(...f0s);
-  if (s.manual || s.f0s.length < 6) return;
+  if (s.voice || s.f0s.length < 6) return;
   const sorted = [...s.f0s].sort((a, b) => a - b);
   const g = sorted[sorted.length >> 1] < 165 ? "m" : "f";
-  if (g !== s.g) { s.g = g; relabel(); }
+  if (g !== s.g) { s.g = g; if (naturalOn()) s.auto = autoVoice(key); relabel(); }
 }
-function flipGender(key) {
-  let s = genders.get(key);
-  if (!s) { s = { f0s: [], g: "", manual: false }; genders.set(key, s); }
-  s.g = s.g === "f" ? "m" : "f"; s.manual = true;
+/* name "" goes back to automatic */
+function pickVoice(key, name) {
+  const s = speakerState(key);
+  s.voice = name; s.auto = "";
+  if (!name) { s.g = ""; notePitch(key, []); }
   relabel();
 }
 function voiceFor(key) {
-  const s = key && genders.get(key);
-  return twoVoices() && s && s.g === "f" ? $("femSel").value : $("voiceSel").value.slice(7);
+  const s = key && speakerVoices() && genders.get(key);
+  return (s && (s.voice || s.auto)) || $("voiceSel").value.slice(7);
 }
 function relabel() {
   for (const which of ["en", "src"]) panes[which].nodes.forEach((n, i) => { n.who.textContent = speakerLabel(panes[which].paras[i]); });
@@ -497,8 +532,8 @@ function clock(d) { return d.toTimeString().slice(0, 5); }
 
 /* ---------------- transcript panes ---------------- */
 function speakerLabel(p) {
-  const s = p.key && twoVoices() && genders.get(p.key);
-  return clock(p.time) + (p.speaker ? "  ·  Speaker " + p.speaker : "") + (s && s.g ? (s.g === "f" ? "  ·  female voice" : "  ·  male voice") : "");
+  const s = p.key && speakerVoices() && genders.get(p.key);
+  return clock(p.time) + (p.speaker ? "  ·  Speaker " + p.speaker : "") + (s && (s.voice || s.auto) ? "  ·  " + (s.voice || s.auto) : "");
 }
 function addFinal(which, text, speaker) {
   if (!text) return;
@@ -554,10 +589,10 @@ for (const which of ["en", "src"]) {
     pane.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     pane.jump.hidden = pane.stick;
   });
-  pane.scroll.addEventListener("click", (e) => {       // tapping a speaker's name switches their voice
+  pane.scroll.addEventListener("click", (e) => {       // tapping a speaker's name opens the voice list
     const who = e.target.closest && e.target.closest(".who");
     const key = who && who.parentNode.dataset.key;
-    if (key && twoVoices()) flipGender(key);
+    if (key && speakerVoices()) openPicker(key);
   });
   pane.jump.addEventListener("click", () => { pane.stick = true; pane.jump.hidden = true; pane.scroll.scrollTop = pane.scroll.scrollHeight; });
 }
@@ -840,12 +875,14 @@ function loadVoices() {
 }
 function applyVoices() {
   const natural = $("voiceSel").value.startsWith("soniox:");
-  $("femSel").disabled = !natural;
-  $("voiceLabel").textContent = twoVoices() ? "Men's voice" : "Voice";
-  $("femHint").hidden = !twoVoices();
-  document.body.classList.toggle("twov", twoVoices());
+  $("femSel").disabled = $("eachOn").disabled = !natural;
+  $("voiceLabel").textContent = natural && $("femSel").value ? "Men's voice" : "Voice";
+  $("femHint").hidden = !speakerVoices();
+  document.body.classList.toggle("twov", speakerVoices());
+  reassignVoices();
   relabel();
 }
+$("eachOn").checked = prefs.get("each", "1") === "1";
 loadVoices();
 if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = loadVoices;
 $("skipBtn").addEventListener("click", () => speech.reset());
@@ -866,6 +903,33 @@ function sample(natural) {
 }
 $("voiceSel").addEventListener("change", () => { prefs.set("voice", $("voiceSel").value); applyVoices(); sample(); });
 $("femSel").addEventListener("change", () => { prefs.set("fem", $("femSel").value); applyVoices(); if ($("femSel").value) sample($("femSel").value); });
+$("eachOn").addEventListener("change", () => { prefs.set("each", $("eachOn").checked ? "1" : "0"); applyVoices(); });
+/* ---- the list that opens when a speaker's name is tapped ---- */
+let pickKey = "";
+for (const [name, kind] of SONIOX_VOICES) {
+  const b = document.createElement("button");
+  b.className = "row pick"; b.dataset.voice = name;
+  b.textContent = name + (/British|Australian/.test(kind) ? " (" + kind.split(",")[0] + ")" : "");
+  $(/female/.test(kind) ? "pickWomen" : "pickMen").append(b);
+}
+function showPicked() {
+  const s = genders.get(pickKey);
+  for (const b of $("picker").querySelectorAll(".pick")) b.classList.toggle("on", b.dataset.voice === ((s && s.voice) || ""));
+}
+function openPicker(key) {
+  closeSettings();
+  pickKey = key;
+  $("pickTitle").textContent = "Speaker " + key.split(":")[1];
+  showPicked();
+  $("picker").classList.add("open"); $("shade").hidden = false; $("picker").scrollTop = 0;
+}
+$("picker").addEventListener("click", (e) => {
+  const b = e.target.closest(".pick");
+  if (!b) return;
+  pickVoice(pickKey, b.dataset.voice); showPicked();
+  if (b.dataset.voice && !running) sample(b.dataset.voice);     // no sample in a meeting: it would cut off the translation
+});
+$("pickDone").addEventListener("click", () => closeSettings());
 $("rateSel").addEventListener("change", () => { prefs.set("rate", $("rateSel").value); sample(); });
 $("volSel").addEventListener("change", () => { prefs.set("vol", $("volSel").value); tts.setVolume(); sample(); });
 
@@ -1143,7 +1207,7 @@ if (navigator.share) {
     navigator.share({ title: "Live Translator transcript", text: currentTranscript() }).catch(() => {});
   });
 }
-function closeSettings() { $("tools").classList.remove("open"); $("shade").hidden = true; $("settingsBtn").setAttribute("aria-expanded", "false"); }
+function closeSettings() { $("tools").classList.remove("open"); $("picker").classList.remove("open"); $("shade").hidden = true; $("settingsBtn").setAttribute("aria-expanded", "false"); }
 $("settingsBtn").addEventListener("click", () => {
   const open = $("tools").classList.toggle("open");
   $("shade").hidden = !open;
