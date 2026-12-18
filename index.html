@@ -92,7 +92,9 @@
   /* ---------- reading cards ---------- */
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; padding: 12px 20px 4px; }
   body.nosrc main { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 1100px; margin: 0 auto; }
-  body.nosrc #srcPane { display: none; }
+  body.nosrc #srcPane, body.notes #srcPane { display: none; }
+  body.notes main { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 1100px; margin: 0 auto; }
+  body.notes .novoice { display: none; }
   .pane { background: var(--panel); border-radius: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; position: relative; overflow: hidden; }
   .pane h2 {
     margin: 0; padding: 14px 20px 6px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em;
@@ -203,7 +205,7 @@
     .iconbtn span { display: none; }
     .notice { margin: 8px 12px 0; }
     main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.9fr) minmax(0, 1fr); padding: 10px 12px 2px; gap: 10px; }
-    body.nosrc main { grid-template-rows: minmax(0, 1fr); }
+    body.nosrc main, body.notes main { grid-template-rows: minmax(0, 1fr); }
     .pane { border-radius: 16px; }
     .pane h2 { padding: 12px 16px 4px; }
     .scroll { padding: 4px 16px 26px; }
@@ -285,7 +287,7 @@
 <aside class="tools" id="tools" aria-label="Settings">
   <div class="sheet-head"><h2>Settings</h2><button id="doneBtn">Done</button></div>
 
-  <section class="group">
+  <section class="group novoice">
     <h3>Voice</h3>
     <div class="rows">
       <label class="row switch"><span>Read aloud</span><input type="checkbox" id="speakOn" checked></label>
@@ -311,16 +313,17 @@
     </div>
   </section>
 
-  <p class="hint" id="femHint">Men and women are told apart by how deep their voice is. Tap a speaker's name on the screen to choose their voice yourself.</p>
+  <p class="hint novoice" id="femHint">Men and women are told apart by how deep their voice is. Tap a speaker's name on the screen to choose their voice yourself.</p>
 
   <section class="group">
     <h3>Listening</h3>
     <div class="rows">
       <label class="row"><span>Microphone</span><select id="micSel"><option value="">Default</option></select></label>
-      <label class="row"><span>Translate</span>
+      <label class="row"><span>Mode</span>
         <select id="modeSel">
           <option value="one_way" selected>Croatian → English</option>
           <option value="two_way">Both ways</option>
+          <option value="notes">English notes, no translation</option>
         </select>
       </label>
     </div>
@@ -337,7 +340,7 @@
           <option value="44">Very large</option>
         </select>
       </label>
-      <label class="row switch"><span>Show original words</span><input type="checkbox" id="srcOn" checked></label>
+      <label class="row switch novoice"><span>Show original words</span><input type="checkbox" id="srcOn" checked></label>
     </div>
   </section>
 
@@ -448,7 +451,8 @@ let pitchLog = [];                 // {t: ms into this connection's audio, f0: p
 const genders = new Map();         // "epoch:speaker" -> {f0s, g: "m" | "f" | "", auto: voice given by the page, voice: voice the user picked}
 const speakerKey = (speaker) => (speaker ? epoch + ":" + speaker : "");
 function naturalOn() { return $("voiceSel").value.startsWith("soniox:"); }
-function speakerVoices() { return naturalOn() && (!!$("femSel").value || $("eachOn").checked); }
+function notesMode() { return $("modeSel").value === "notes"; }
+function speakerVoices() { return !notesMode() && naturalOn() && (!!$("femSel").value || $("eachOn").checked); }
 function speakerState(key) {
   let s = genders.get(key);
   if (!s) { s = { f0s: [], g: "", auto: "", voice: "" }; genders.set(key, s); }
@@ -615,7 +619,7 @@ function handleTokens(tokens) {
   for (const t of tokens) {
     if (!t || typeof t.text !== "string") continue;
     if (t.text === "<end>" || t.text === "<fin>") {          // the speaker paused: start a new paragraph next time
-      if (t.is_final) panes.src.breakNext = true;
+      if (t.is_final) panes[notesMode() ? "en" : "src"].breakNext = true;
       continue;
     }
     const translated = t.translation_status === "translation";
@@ -631,8 +635,8 @@ function handleTokens(tokens) {
     const twoWay = $("modeSel").value === "two_way";
     // Left pane = translations (plus English that was spoken, in one-way mode). Right pane = the words as spoken.
     const targets = [];
-    if (translated) targets.push("en"); else targets.push("src");
-    if (!translated && !twoWay && t.translation_status === "none" && t.language === "en") targets.push("en");
+    if (translated || notesMode()) targets.push("en"); else targets.push("src");   // notes: everything heard goes on the one card
+    if (!translated && !twoWay && !notesMode() && t.translation_status === "none" && t.language === "en") targets.push("en");
     for (const which of targets) {
       if (t.is_final) addFinal(which, t.text, speaker);
       else draft[which] += t.text;
@@ -1055,7 +1059,7 @@ async function connect() {
   const sessionKey = await store.sessionKey();
   if (!running) return;
 
-  const twoWay = $("modeSel").value === "two_way";
+  const twoWay = $("modeSel").value === "two_way", notes = notesMode();
   const socket = new WebSocket(SONIOX_WS, ["soniox-api-key", sessionKey]);
   socket.binaryType = "arraybuffer";
   ws = socket;
@@ -1065,11 +1069,11 @@ async function connect() {
       audio_format: "pcm_s16le",
       sample_rate: TARGET_RATE,
       num_channels: 1,
-      language_hints: ["hr", "en"],
+      language_hints: notes ? ["en"] : ["hr", "en"],
       enable_language_identification: true,
       enable_speaker_diarization: true,
       enable_endpoint_detection: true,
-      translation: twoWay
+      translation: notes ? undefined : twoWay      // notes: plain transcription, nothing is translated or read aloud
         ? { type: "two_way", language_a: "hr", language_b: "en" }
         : { type: "one_way", target_language: "en" },
     }));
@@ -1181,7 +1185,7 @@ function transcriptText() {
   const block = (title, pane) => title + "\n" + "-".repeat(title.length) + "\n" +
     pane.paras.map((p) => `[${clock(p.time)}${p.speaker ? " Speaker " + p.speaker : ""}] ${p.text.trim()}`).join("\n\n") + "\n";
   return "Live Translator transcript, " + new Date().toLocaleString() + "\n\n" +
-    block("ENGLISH", panes.en) + "\n\n" + block("AS SPOKEN", panes.src);
+    block(notesMode() ? "NOTES" : "ENGLISH", panes.en) + (panes.src.paras.length ? "\n\n" + block("AS SPOKEN", panes.src) : "");
 }
 async function autosave() {
   if (!dirty || !sessionId) return;
@@ -1233,7 +1237,12 @@ function applySize() { document.documentElement.style.setProperty("--en-size", $
 $("sizeSel").addEventListener("change", () => { prefs.set("size", $("sizeSel").value); applySize(); });
 function applyMode() {
   const twoWay = $("modeSel").value === "two_way";
-  $("enTitle").textContent = twoWay ? "Translation" : "English";
+  $("enTitle").textContent = notesMode() ? "Notes" : twoWay ? "Translation" : "English";
+  document.body.classList.toggle("notes", notesMode());
+  $("enEmpty").innerHTML = notesMode()
+    ? "Press <b>Start listening</b>. What is said in English is written here, with each speaker marked. Nothing is translated or read aloud."
+    : "Press <b>Start listening</b>. English appears here a few seconds after each Croatian sentence, and is read into your earbuds if “Read aloud” is on.";
+  applyVoices();
 }
 $("modeSel").addEventListener("change", () => { prefs.set("mode", $("modeSel").value); applyMode(); });
 for (const [id, key] of [["rateSel", "rate"], ["sizeSel", "size"], ["modeSel", "mode"], ["volSel", "vol"]]) {
